@@ -48,6 +48,34 @@ class FilterPendingTests(unittest.TestCase):
         )
         self.assertEqual(result["Romaneio"].tolist(), ["R3"])
 
+    def test_period_start_and_end_are_inclusive(self):
+        dated = self.pending.assign(
+            Liberacao=["01/05/2025 08:00", "02/05/2025 08:00", "03/05/2025 08:00"]
+        )
+        original = dated.copy(deep=True)
+
+        result = filter_pending(
+            dated,
+            period_start=date(2025, 5, 2),
+            period_end=date(2025, 5, 3),
+        )
+
+        self.assertEqual(result["Romaneio"].tolist(), ["R2", "R3"])
+        pd.testing.assert_frame_equal(dated, original)
+
+    def test_invalid_release_date_is_excluded_when_period_is_applied(self):
+        dated = self.pending.assign(
+            Liberacao=["01/05/2025 08:00", "data inválida", "03/05/2025 08:00"]
+        )
+
+        result = filter_pending(
+            dated,
+            period_start=date(2025, 5, 1),
+            period_end=date(2025, 5, 3),
+        )
+
+        self.assertEqual(result["Romaneio"].tolist(), ["R1", "R3"])
+
 
 if __name__ == "__main__":
     unittest.main()

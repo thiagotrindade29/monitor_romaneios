@@ -15,13 +15,15 @@ from core import (
 
 
 class CoreTests(unittest.TestCase):
-    def make_xlsx(self, rows):
-        source = pd.DataFrame(
-            rows,
-            columns=[
+    def make_xlsx(self, rows, columns=None):
+        if columns is None:
+            columns = [
                 "Romaneio", "Cliente", "Transportadora", "Faturamento", "Expedido",
                 "Qtde [KG]", "Valor [R$]", "Pedido",
-            ],
+            ]
+        source = pd.DataFrame(
+            rows,
+            columns=columns,
         )
         output = BytesIO()
         with pd.ExcelWriter(output, engine="openpyxl") as writer:
@@ -44,8 +46,58 @@ class CoreTests(unittest.TestCase):
         self.assertEqual(set(pending["Romaneio"]), {"R-C", "R-A", "R-N"})
         statuses = pending.set_index("Romaneio")["Status"].to_dict()
         self.assertEqual(statuses, {"R-C": "CRÍTICO", "R-A": "ATENÇÃO", "R-N": "NORMAL"})
+        days = pending.set_index("Romaneio")["Dias"].to_dict()
+        self.assertEqual(days, {"R-C": 3, "R-A": 2, "R-N": 1})
         self.assertEqual(pending.set_index("Romaneio").loc["R-C", "Quantidade_KG"], 10)
         self.assertIn("Faturamento", raw.columns)
+
+    def test_romaneio_with_multiple_rows_is_not_pending_if_any_row_is_expedited(self):
+        pending, _ = process_file(
+            self.make_xlsx(
+                [
+                    ["R-M", "Cliente A", "Transp 1", "2025-01-07", "", 10, 100, "P1"],
+                    ["R-M", "Cliente A", "Transp 1", "2025-01-08", "OK", 5, 50, "P2"],
+                    ["R-P", "Cliente B", "Transp 2", "2025-01-09", "", 2, 20, "P3"],
+                ]
+            ),
+            date(2025, 1, 10),
+        )
+
+        self.assertEqual(pending["Romaneio"].tolist(), ["R-P"])
+
+    def test_each_explicitly_required_column_is_validated(self):
+        columns = [
+            "Romaneio", "Cliente", "Transportadora", "Faturamento", "Expedido",
+            "Qtde [KG]", "Valor [R$]", "Pedido",
+        ]
+        row = ["R1", "Cliente A", "Transp 1", "2025-01-07", "", 1, 10, "P1"]
+
+        for missing_column in columns[:5]:
+            with self.subTest(missing_column=missing_column):
+                remaining_columns = [column for column in columns if column != missing_column]
+                remaining_row = [value for column, value in zip(columns, row) if column != missing_column]
+                with self.assertRaisesRegex(ValueError, missing_column):
+                    process_file(
+                        self.make_xlsx([remaining_row], columns=remaining_columns),
+                        date(2025, 1, 10),
+                    )
+
+    def test_processing_columns_not_in_explicit_validation_raise_key_error(self):
+        columns = [
+            "Romaneio", "Cliente", "Transportadora", "Faturamento", "Expedido",
+            "Qtde [KG]", "Valor [R$]", "Pedido",
+        ]
+        row = ["R1", "Cliente A", "Transp 1", "2025-01-07", "", 1, 10, "P1"]
+
+        for unvalidated_column in columns[5:]:
+            with self.subTest(unvalidated_column=unvalidated_column):
+                remaining_columns = [column for column in columns if column != unvalidated_column]
+                remaining_row = [value for column, value in zip(columns, row) if column != unvalidated_column]
+                with self.assertRaises(KeyError):
+                    process_file(
+                        self.make_xlsx([remaining_row], columns=remaining_columns),
+                        date(2025, 1, 10),
+                    )
 
     def test_existing_text_and_status_conventions(self):
         self.assertEqual(clean_text("  R1  "), "R1")
@@ -89,9 +141,18 @@ class CoreTests(unittest.TestCase):
             )
             filtered = pd.read_excel(report, sheet_name="Pendentes filtrados")
             all_rows = pd.read_excel(report, sheet_name="Todos pendentes")
+            filtered_summary = pd.read_excel(report, sheet_name="Resumo filtrado")
+            all_summary = pd.read_excel(report, sheet_name="Resumo todos")
             self.assertEqual(filtered["Romaneio"].tolist(), ["R1"])
             self.assertEqual(len(all_rows), 2)
             self.assertIn("Pedidos", all_rows.columns)
+            self.assertEqual(
+                filtered_summary[["Romaneios", "Kg", "Criticos"]].iloc[0].tolist(),
+                [1, 5, 1],
+            )
+            summaries = all_summary.set_index("Transportadora")
+            self.assertEqual(summaries.loc["T1", ["Romaneios", "Kg", "Criticos"]].tolist(), [1, 5, 1])
+            self.assertEqual(summaries.loc["T2", ["Romaneios", "Kg", "Criticos"]].tolist(), [1, 2, 0])
 
     def test_empty_report_views_are_supported(self):
         empty = pd.DataFrame(
