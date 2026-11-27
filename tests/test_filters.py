@@ -1,4 +1,5 @@
 import unittest
+from datetime import date
 
 import pandas as pd
 
@@ -34,6 +35,18 @@ class FilterPendingTests(unittest.TestCase):
         result = filter_pending(self.pending, carriers=["T2"])
         self.assertEqual(result["Romaneio"].tolist(), ["R2"])
         pd.testing.assert_frame_equal(self.pending, original)
+
+    def test_period_filter_combines_with_other_filters(self):
+        dated = self.pending.assign(
+            Liberacao=["01/05/2025 08:00", "02/05/2025 08:00", "03/05/2025 08:00"]
+        )
+        result = filter_pending(
+            dated,
+            carriers=["T1"],
+            period_start=date(2025, 5, 2),
+            period_end=date(2025, 5, 3),
+        )
+        self.assertEqual(result["Romaneio"].tolist(), ["R3"])
 
 
 if __name__ == "__main__":

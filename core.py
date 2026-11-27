@@ -7,6 +7,10 @@ import pandas as pd
 
 
 REQUIRED = ["Romaneio", "Cliente", "Transportadora", "Faturamento", "Expedido"]
+REPORT_COLUMNS = [
+    "Romaneio", "Cliente", "Transportadora", "Quantidade_KG", "Valor",
+    "Liberacao", "Dias", "Status", "Pedidos",
+]
 
 
 def clean_text(value):
@@ -75,3 +79,28 @@ def summarize_by_carrier(pending: pd.DataFrame) -> pd.DataFrame:
         .reset_index()
         .sort_values("Criticos", ascending=False)
     )
+
+
+def count_by_status(pending: pd.DataFrame) -> dict[str, int]:
+    """Count pending romaneios by the existing status labels."""
+    counts = pending["Status"].value_counts()
+    return {status: int(counts.get(status, 0)) for status in ("CRÍTICO", "ATENÇÃO", "NORMAL")}
+
+
+def build_report_xlsx(all_pending: pd.DataFrame, filtered_pending: pd.DataFrame) -> bytes:
+    """Create a workbook with clearly separated filtered and complete views."""
+    output = BytesIO()
+    with pd.ExcelWriter(output, engine="openpyxl") as writer:
+        filtered_pending[REPORT_COLUMNS].to_excel(
+            writer, index=False, sheet_name="Pendentes filtrados"
+        )
+        summarize_by_carrier(filtered_pending).to_excel(
+            writer, index=False, sheet_name="Resumo filtrado"
+        )
+        all_pending[REPORT_COLUMNS].to_excel(
+            writer, index=False, sheet_name="Todos pendentes"
+        )
+        summarize_by_carrier(all_pending).to_excel(
+            writer, index=False, sheet_name="Resumo todos"
+        )
+    return output.getvalue()

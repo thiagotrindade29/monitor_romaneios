@@ -4,7 +4,14 @@ from io import BytesIO
 
 import pandas as pd
 
-from core import clean_text, process_file, summarize_by_carrier, truthy_status
+from core import (
+    build_report_xlsx,
+    clean_text,
+    count_by_status,
+    process_file,
+    summarize_by_carrier,
+    truthy_status,
+)
 
 
 class CoreTests(unittest.TestCase):
@@ -57,6 +64,44 @@ class CoreTests(unittest.TestCase):
         self.assertEqual(summary["Romaneios"], 2)
         self.assertEqual(summary["Kg"], 7)
         self.assertEqual(summary["Criticos"], 1)
+
+    def test_status_counts_are_derived_from_filtered_rows(self):
+        view = pd.DataFrame(
+            {"Status": ["CRÍTICO", "NORMAL", "CRÍTICO"]}
+        )
+        self.assertEqual(
+            count_by_status(view), {"CRÍTICO": 2, "ATENÇÃO": 0, "NORMAL": 1}
+        )
+
+    def test_report_contains_filtered_and_complete_views(self):
+        pending = pd.DataFrame(
+            [
+                {"Romaneio": "R1", "Cliente": "A", "Transportadora": "T1", "Quantidade_KG": 5, "Valor": 20, "Liberacao": "01/05/2025 08:00", "Dias": 3, "Status": "CRÍTICO", "Pedidos": "P1"},
+                {"Romaneio": "R2", "Cliente": "B", "Transportadora": "T2", "Quantidade_KG": 2, "Valor": 10, "Liberacao": "02/05/2025 08:00", "Dias": 1, "Status": "NORMAL", "Pedidos": "P2"},
+            ]
+        )
+        report_bytes = build_report_xlsx(pending, pending[pending["Romaneio"] == "R1"])
+
+        with pd.ExcelFile(BytesIO(report_bytes)) as report:
+            self.assertEqual(
+                report.sheet_names,
+                ["Pendentes filtrados", "Resumo filtrado", "Todos pendentes", "Resumo todos"],
+            )
+            filtered = pd.read_excel(report, sheet_name="Pendentes filtrados")
+            all_rows = pd.read_excel(report, sheet_name="Todos pendentes")
+            self.assertEqual(filtered["Romaneio"].tolist(), ["R1"])
+            self.assertEqual(len(all_rows), 2)
+            self.assertIn("Pedidos", all_rows.columns)
+
+    def test_empty_report_views_are_supported(self):
+        empty = pd.DataFrame(
+            columns=[
+                "Romaneio", "Cliente", "Transportadora", "Quantidade_KG", "Valor",
+                "Liberacao", "Dias", "Status", "Pedidos",
+            ]
+        )
+        report_bytes = build_report_xlsx(empty, empty)
+        self.assertTrue(report_bytes.startswith(b"PK"))
 
 
 if __name__ == "__main__":
