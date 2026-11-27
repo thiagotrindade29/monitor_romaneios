@@ -3,13 +3,7 @@ from datetime import date
 import pandas as pd
 import streamlit as st
 
-from core import (
-    build_report_xlsx,
-    count_by_status,
-    process_file,
-    summarize_by_carrier,
-)
-from filters import filter_pending
+from services import generate_report, prepare_dashboard, process_workbook
 
 
 st.set_page_config(page_title="Monitor de Romaneios", page_icon="📦", layout="wide")
@@ -17,7 +11,7 @@ st.set_page_config(page_title="Monitor de Romaneios", page_icon="📦", layout="
 
 @st.cache_data(show_spinner="Processando arquivo XLSX...")
 def cached_process_file(file_bytes, reference_date):
-    return process_file(file_bytes, reference_date)
+    return process_workbook(file_bytes, reference_date)
 
 
 header, header_tag = st.columns([5, 1])
@@ -84,7 +78,7 @@ if file:
                 period_start = period_end = period
 
         # Every dashboard section below uses this same filtered copy.
-        view = filter_pending(
+        dashboard = prepare_dashboard(
             pending,
             statuses=filt_status,
             carriers=filt_trans,
@@ -92,8 +86,9 @@ if file:
             period_start=period_start,
             period_end=period_end,
         )
-        view = view.sort_values(["Dias", "Liberacao"], ascending=[False, True])
-        status_counts = count_by_status(view)
+        view = dashboard.view
+        status_counts = dashboard.status_counts
+        carrier_summary = dashboard.carrier_summary
 
         st.divider()
         st.caption("Indicadores e análises abaixo refletem os filtros selecionados.")
@@ -110,9 +105,7 @@ if file:
 
         st.divider()
         st.subheader("Prioridade de atendimento")
-        critical = view[view["Status"] == "CRÍTICO"].sort_values(
-            ["Dias", "Liberacao"], ascending=[False, True]
-        )
+        critical = dashboard.critical
         priority_cols = [
             "Romaneio", "Cliente", "Transportadora", "Quantidade_KG",
             "Liberacao", "Dias", "Status",
@@ -136,7 +129,6 @@ if file:
         analysis_cols = st.columns([3, 2])
         with analysis_cols[0]:
             st.subheader("Pendências por transportadora")
-            carrier_summary = summarize_by_carrier(view)
             if carrier_summary.empty:
                 st.info("Sem dados para exibir com os filtros selecionados.")
             else:
@@ -167,7 +159,7 @@ if file:
         if view.empty:
             st.info("Nenhum registro corresponde aos filtros selecionados.")
 
-        report = build_report_xlsx(pending, view)
+        report = generate_report(pending, view)
         st.download_button(
             "⬇️ Exportar relatório Excel",
             data=report,
