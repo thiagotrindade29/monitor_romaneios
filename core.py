@@ -1,17 +1,10 @@
 """Reusable operational logic for processing romaneio spreadsheets."""
 
 from datetime import date
-from io import BytesIO
 
 import pandas as pd
 
-
-REQUIRED = ["Romaneio", "Cliente", "Transportadora", "Faturamento", "Expedido"]
-REPORT_COLUMNS = [
-    "Romaneio", "Cliente", "Transportadora", "Quantidade_KG", "Valor",
-    "Liberacao", "Dias", "Status", "Pedidos",
-]
-
+from data_loader import REQUIRED, load_xlsx
 
 def clean_text(value):
     """Normalize a spreadsheet value to trimmed text, using empty for nulls."""
@@ -32,13 +25,12 @@ def parse_date(value):
 
 
 def process_file(file_bytes: bytes, reference_date: date | pd.Timestamp):
-    """Read an XLSX and return pending romaneios plus its normalized raw data."""
-    raw = pd.read_excel(BytesIO(file_bytes))
-    raw.columns = [str(column).strip() for column in raw.columns]
-    missing = [column for column in REQUIRED if column not in raw.columns]
-    if missing:
-        raise ValueError("Colunas obrigatórias ausentes: " + ", ".join(missing))
+    """Compatibility facade: load XLSX bytes before operational processing."""
+    return process_dataframe(load_xlsx(file_bytes), reference_date)
 
+
+def process_dataframe(raw: pd.DataFrame, reference_date: date | pd.Timestamp):
+    """Apply operational rules to a loaded DataFrame and return pending rows and source."""
     df = raw.copy()
     df["Romaneio"] = df["Romaneio"].map(clean_text)
     df = df[df["Romaneio"].ne("")]
@@ -88,19 +80,7 @@ def count_by_status(pending: pd.DataFrame) -> dict[str, int]:
 
 
 def build_report_xlsx(all_pending: pd.DataFrame, filtered_pending: pd.DataFrame) -> bytes:
-    """Create a workbook with clearly separated filtered and complete views."""
-    output = BytesIO()
-    with pd.ExcelWriter(output, engine="openpyxl") as writer:
-        filtered_pending[REPORT_COLUMNS].to_excel(
-            writer, index=False, sheet_name="Pendentes filtrados"
-        )
-        summarize_by_carrier(filtered_pending).to_excel(
-            writer, index=False, sheet_name="Resumo filtrado"
-        )
-        all_pending[REPORT_COLUMNS].to_excel(
-            writer, index=False, sheet_name="Todos pendentes"
-        )
-        summarize_by_carrier(all_pending).to_excel(
-            writer, index=False, sheet_name="Resumo todos"
-        )
-    return output.getvalue()
+    """Compatibility facade for the XLSX report writer in :mod:`reports`."""
+    from reports import build_report_xlsx as generate_report
+
+    return generate_report(all_pending, filtered_pending)

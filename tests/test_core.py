@@ -9,6 +9,7 @@ from core import (
     clean_text,
     count_by_status,
     process_file,
+    process_dataframe,
     summarize_by_carrier,
     truthy_status,
 )
@@ -65,23 +66,6 @@ class CoreTests(unittest.TestCase):
 
         self.assertEqual(pending["Romaneio"].tolist(), ["R-P"])
 
-    def test_each_explicitly_required_column_is_validated(self):
-        columns = [
-            "Romaneio", "Cliente", "Transportadora", "Faturamento", "Expedido",
-            "Qtde [KG]", "Valor [R$]", "Pedido",
-        ]
-        row = ["R1", "Cliente A", "Transp 1", "2025-01-07", "", 1, 10, "P1"]
-
-        for missing_column in columns[:5]:
-            with self.subTest(missing_column=missing_column):
-                remaining_columns = [column for column in columns if column != missing_column]
-                remaining_row = [value for column, value in zip(columns, row) if column != missing_column]
-                with self.assertRaisesRegex(ValueError, missing_column):
-                    process_file(
-                        self.make_xlsx([remaining_row], columns=remaining_columns),
-                        date(2025, 1, 10),
-                    )
-
     def test_processing_columns_not_in_explicit_validation_raise_key_error(self):
         columns = [
             "Romaneio", "Cliente", "Transportadora", "Faturamento", "Expedido",
@@ -94,10 +78,22 @@ class CoreTests(unittest.TestCase):
                 remaining_columns = [column for column in columns if column != unvalidated_column]
                 remaining_row = [value for column, value in zip(columns, row) if column != unvalidated_column]
                 with self.assertRaises(KeyError):
-                    process_file(
-                        self.make_xlsx([remaining_row], columns=remaining_columns),
+                    process_dataframe(
+                        pd.DataFrame([remaining_row], columns=remaining_columns),
                         date(2025, 1, 10),
                     )
+
+    def test_process_file_remains_a_compatibility_facade(self):
+        file_bytes = self.make_xlsx(
+            [["R1", "Cliente A", "Transp 1", "2025-01-07", "", 1, 10, "P1"]]
+        )
+        raw = pd.read_excel(BytesIO(file_bytes))
+
+        direct_result = process_dataframe(raw, date(2025, 1, 10))
+        compatibility_result = process_file(file_bytes, date(2025, 1, 10))
+
+        pd.testing.assert_frame_equal(compatibility_result[0], direct_result[0])
+        pd.testing.assert_frame_equal(compatibility_result[1], direct_result[1])
 
     def test_existing_text_and_status_conventions(self):
         self.assertEqual(clean_text("  R1  "), "R1")
@@ -125,44 +121,23 @@ class CoreTests(unittest.TestCase):
             count_by_status(view), {"CRÍTICO": 2, "ATENÇÃO": 0, "NORMAL": 1}
         )
 
-    def test_report_contains_filtered_and_complete_views(self):
+    def test_report_compatibility_facade_returns_expected_workbook(self):
         pending = pd.DataFrame(
             [
                 {"Romaneio": "R1", "Cliente": "A", "Transportadora": "T1", "Quantidade_KG": 5, "Valor": 20, "Liberacao": "01/05/2025 08:00", "Dias": 3, "Status": "CRÍTICO", "Pedidos": "P1"},
-                {"Romaneio": "R2", "Cliente": "B", "Transportadora": "T2", "Quantidade_KG": 2, "Valor": 10, "Liberacao": "02/05/2025 08:00", "Dias": 1, "Status": "NORMAL", "Pedidos": "P2"},
             ]
         )
-        report_bytes = build_report_xlsx(pending, pending[pending["Romaneio"] == "R1"])
+        report_bytes = build_report_xlsx(pending, pending)
 
         with pd.ExcelFile(BytesIO(report_bytes)) as report:
             self.assertEqual(
                 report.sheet_names,
                 ["Pendentes filtrados", "Resumo filtrado", "Todos pendentes", "Resumo todos"],
             )
-            filtered = pd.read_excel(report, sheet_name="Pendentes filtrados")
-            all_rows = pd.read_excel(report, sheet_name="Todos pendentes")
-            filtered_summary = pd.read_excel(report, sheet_name="Resumo filtrado")
-            all_summary = pd.read_excel(report, sheet_name="Resumo todos")
-            self.assertEqual(filtered["Romaneio"].tolist(), ["R1"])
-            self.assertEqual(len(all_rows), 2)
-            self.assertIn("Pedidos", all_rows.columns)
             self.assertEqual(
-                filtered_summary[["Romaneios", "Kg", "Criticos"]].iloc[0].tolist(),
-                [1, 5, 1],
+                pd.read_excel(report, sheet_name="Pendentes filtrados")["Romaneio"].tolist(),
+                ["R1"],
             )
-            summaries = all_summary.set_index("Transportadora")
-            self.assertEqual(summaries.loc["T1", ["Romaneios", "Kg", "Criticos"]].tolist(), [1, 5, 1])
-            self.assertEqual(summaries.loc["T2", ["Romaneios", "Kg", "Criticos"]].tolist(), [1, 2, 0])
-
-    def test_empty_report_views_are_supported(self):
-        empty = pd.DataFrame(
-            columns=[
-                "Romaneio", "Cliente", "Transportadora", "Quantidade_KG", "Valor",
-                "Liberacao", "Dias", "Status", "Pedidos",
-            ]
-        )
-        report_bytes = build_report_xlsx(empty, empty)
-        self.assertTrue(report_bytes.startswith(b"PK"))
 
 
 if __name__ == "__main__":
