@@ -13,8 +13,12 @@ REPORT_COLUMNS = [
 ]
 
 
-def build_report_xlsx(all_pending: pd.DataFrame, filtered_pending: pd.DataFrame) -> bytes:
-    """Return an XLSX with the filtered and complete views and their summaries."""
+def build_report_xlsx(
+    all_pending: pd.DataFrame,
+    filtered_pending: pd.DataFrame,
+    diagnostic_rows: list[dict[str, object]] | None = None,
+) -> bytes:
+    """Return the standard views and summaries, plus diagnostics when provided."""
     output = BytesIO()
     with pd.ExcelWriter(output, engine="openpyxl") as writer:
         filtered_pending[REPORT_COLUMNS].to_excel(
@@ -29,4 +33,8 @@ def build_report_xlsx(all_pending: pd.DataFrame, filtered_pending: pd.DataFrame)
         summarize_by_carrier(all_pending).to_excel(
             writer, index=False, sheet_name="Resumo todos"
         )
+        if diagnostic_rows is not None:
+            pd.DataFrame(diagnostic_rows).to_excel(
+                writer, index=False, sheet_name="Diagnóstico ERP"
+            )
     return output.getvalue()

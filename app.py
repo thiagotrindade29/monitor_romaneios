@@ -3,15 +3,19 @@ from datetime import date
 import pandas as pd
 import streamlit as st
 
-from services import generate_report, prepare_dashboard, process_workbook
+from services import (
+    generate_report,
+    prepare_dashboard,
+    process_workbook_with_diagnostics,
+)
 
 
 st.set_page_config(page_title="Monitor de Romaneios", page_icon="📦", layout="wide")
 
 
 @st.cache_data(show_spinner="Processando arquivo XLSX...")
-def cached_process_file(file_bytes, reference_date):
-    return process_workbook(file_bytes, reference_date)
+def cached_process_file(file_bytes, reference_date, profile):
+    return process_workbook_with_diagnostics(file_bytes, reference_date, profile)
 
 
 header, header_tag = st.columns([5, 1])
@@ -24,17 +28,64 @@ with header_tag:
 with st.sidebar:
     st.header("Configuração")
     ref_date = st.date_input("Data de referência", value=date.today())
+    profile_label = st.selectbox(
+        "Formato do arquivo",
+        options=["Formato canônico", "Exportação ERP"],
+    )
+    file_profile = "erp" if profile_label == "Exportação ERP" else "canonical"
     st.caption(
         "Dias corridos: mais de 2 = CRÍTICO; 2 = ATENÇÃO; até 1 = NORMAL."
     )
-    st.caption("O campo Expedido preenchido é considerado expedido.")
+    st.caption("No perfil canônico, o campo Expedido preenchido é considerado expedido.")
+    if file_profile == "erp":
+        st.caption(
+            "Perfil ERP: Financeiro inicia o monitoramento. Expedicao ainda não "
+            "tem equivalência operacional validada e não será usado para excluir romaneios. "
+            "Datas textuais com barras seguem DD/MM/AAAA."
+        )
 
 file = st.file_uploader("Carregue o arquivo XLSX", type=["xlsx"])
 if file:
     try:
-        pending, raw = cached_process_file(file.getvalue(), ref_date)
+        processed = cached_process_file(file.getvalue(), ref_date, file_profile)
+        pending, raw = processed.pending, processed.raw
+        diagnostics = processed.diagnostics
+        if diagnostics is not None:
+            st.info(
+                "Diagnóstico ERP — "
+                f"{diagnostics.rows_received} linhas recebidas; "
+                f"{diagnostics.valid_monitoring_dates} com Financeiro válido; "
+                f"{diagnostics.missing_monitoring_dates} sem Financeiro; "
+                f"{diagnostics.invalid_monitoring_dates} com Financeiro inválido."
+            )
+            if diagnostics.missing_monitoring_dates or diagnostics.invalid_monitoring_dates:
+                st.warning(
+                    "Linhas sem data Financeiro válida não entram nos indicadores de "
+                    "tempo, criticidade ou pendências processadas. "
+                    f"Datas ambíguas: {diagnostics.ambiguous_monitoring_dates}."
+                )
+            if diagnostics.expedicao_unvalidated:
+                st.warning(
+                    "A coluna Expedicao não foi interpretada como expedição confirmada "
+                    "nem altera o status. Esses romaneios permanecem no monitoramento "
+                    "e podem incluir romaneios já expedidos."
+                )
+            if diagnostics.numeric_identifier_cells:
+                st.warning(
+                    f"{diagnostics.numeric_identifier_cells} identificador(es) chegaram "
+                    "como número; zeros à esquerda ou precisão perdidos na origem "
+                    "não podem ser reconstruídos. "
+                    f"Células com risco detectado: {diagnostics.unsafe_numeric_identifier_cells}."
+                )
+            if diagnostics.blocked_reason:
+                st.error(
+                    "Processamento interrompido para proteger os identificadores dos "
+                    "romaneios. " + diagnostics.blocked_reason
+                )
+                st.stop()
         st.caption(
             f"Arquivo: **{file.name}** · {file.size / 1024:,.1f} KB · "
+            f"Perfil: {'ERP' if file_profile == 'erp' else 'canônico'} · "
             f"Referência operacional: {ref_date:%d/%m/%Y}"
         )
 
@@ -64,7 +115,11 @@ if file:
             min_release, max_release = release_dates.min(), release_dates.max()
             with filter_cols[3]:
                 period = st.date_input(
-                    "Período de faturamento/liberação",
+                    (
+                        "Período de liberação financeira (Financeiro)"
+                        if file_profile == "erp"
+                        else "Período de faturamento/liberação"
+                    ),
                     value=(min_release, max_release),
                     min_value=min_release,
                     max_value=max_release,
@@ -85,10 +140,43 @@ if file:
             clients=filt_client,
             period_start=period_start,
             period_end=period_end,
+            diagnostics=diagnostics,
+            row_quality=processed.row_quality,
         )
         view = dashboard.view
         status_counts = dashboard.status_counts
         carrier_summary = dashboard.carrier_summary
+
+        if dashboard.diagnostics is not None:
+            scoped = dashboard.diagnostics
+            file_incomplete = {
+                column: diagnostics.missing_numeric_values.get(column, 0)
+                + diagnostics.invalid_numeric_values.get(column, 0)
+                for column in ("Qtde [KG]", "Valor [R$]")
+            }
+            file_incomplete = {column: count for column, count in file_incomplete.items() if count}
+            if file_incomplete:
+                details = "; ".join(
+                    f"{column}: {count} célula(s) ausente(s) ou inválida(s)"
+                    for column, count in file_incomplete.items()
+                )
+                st.caption("Diagnóstico do arquivo (linhas com Financeiro válido): " + details)
+            filtered_incomplete = {
+                column: scoped.filtered_missing_numeric_values.get(column, 0)
+                + scoped.filtered_invalid_numeric_values.get(column, 0)
+                for column in ("Qtde [KG]", "Valor [R$]")
+            }
+            filtered_incomplete = {
+                column: count for column, count in filtered_incomplete.items() if count
+            }
+            if filtered_incomplete:
+                details = "; ".join(
+                    f"{column}: {count} célula(s) ausente(s) ou inválida(s)"
+                    for column, count in filtered_incomplete.items()
+                )
+                st.warning(
+                    "Totais da visão filtrada são parciais: " + details
+                )
 
         st.divider()
         st.caption("Indicadores e análises abaixo refletem os filtros selecionados.")
@@ -159,7 +247,9 @@ if file:
         if view.empty:
             st.info("Nenhum registro corresponde aos filtros selecionados.")
 
-        report = generate_report(pending, view)
+        report = generate_report(
+            pending, view, diagnostics=dashboard.diagnostics
+        )
         st.download_button(
             "⬇️ Exportar relatório Excel",
             data=report,

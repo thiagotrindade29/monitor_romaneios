@@ -29,14 +29,45 @@ def process_file(file_bytes: bytes, reference_date: date | pd.Timestamp):
     return process_dataframe(load_xlsx(file_bytes), reference_date)
 
 
-def process_dataframe(raw: pd.DataFrame, reference_date: date | pd.Timestamp):
+def process_dataframe(
+    raw: pd.DataFrame,
+    reference_date: date | pd.Timestamp,
+    reference_date_column: str = "Faturamento",
+):
     """Apply operational rules to a loaded DataFrame and return pending rows and source."""
     df = raw.copy()
     df["Romaneio"] = df["Romaneio"].map(clean_text)
     df = df[df["Romaneio"].ne("")]
     df = df[~df["Romaneio"].str.lower().isin(["nan", "total geral", "total"])]
-    df["Faturamento_dt"] = pd.to_datetime(df["Faturamento"], errors="coerce")
-    df = df[df["Faturamento_dt"].notna()]
+    df["DataMonitoramento_dt"] = pd.to_datetime(
+        df[reference_date_column], errors="coerce"
+    )
+    df = df[df["DataMonitoramento_dt"].notna()]
+    required_processing_columns = [
+        "Cliente", "Transportadora", "Expedido", "Qtde [KG]", "Valor [R$]", "Pedido"
+    ]
+    missing_processing_column = next(
+        (column for column in required_processing_columns if column not in df.columns),
+        None,
+    )
+    if missing_processing_column is not None:
+        raise KeyError(missing_processing_column)
+    if df.empty:
+        pending = pd.DataFrame(
+            {
+                "Romaneio": pd.Series(dtype="object"),
+                "Cliente": pd.Series(dtype="object"),
+                "Transportadora": pd.Series(dtype="object"),
+                "Quantidade_KG": pd.Series(dtype="float64"),
+                "Valor": pd.Series(dtype="float64"),
+                "Liberacao": pd.Series(dtype="object"),
+                "Expedido": pd.Series(dtype="bool"),
+                "Pedidos": pd.Series(dtype="object"),
+                "Dias": pd.Series(dtype="int64"),
+                "Status": pd.Series(dtype="object"),
+            }
+        )
+        return pending, raw
     df["Expedido_bool"] = df["Expedido"].map(truthy_status)
 
     # A romaneio is pending if all rows associated with it have no expedição marker.
@@ -45,7 +76,7 @@ def process_dataframe(raw: pd.DataFrame, reference_date: date | pd.Timestamp):
         Transportadora=("Transportadora", lambda values: next((clean_text(value) for value in values if clean_text(value)), "")),
         Quantidade_KG=("Qtde [KG]", "sum"),
         Valor=("Valor [R$]", "sum"),
-        Liberacao=("Faturamento_dt", "min"),
+        Liberacao=("DataMonitoramento_dt", "min"),
         Expedido=("Expedido_bool", "max"),
         Pedidos=("Pedido", lambda values: ", ".join(sorted(set(clean_text(value) for value in values if clean_text(value))))),
     ).reset_index()

@@ -80,6 +80,23 @@ class ReportTests(unittest.TestCase):
         self.assertTrue(filtered_rows.empty)
         self.assertEqual(all_rows["Romaneio"].tolist(), ["R1", "R2"])
 
+    def test_diagnostics_are_exported_only_when_supplied(self):
+        diagnostic_rows = [
+            {"Indicador": "Linhas sem Financeiro", "Quantidade": 1},
+            {"Indicador": "Equivalência Expedicao/Expedido", "Quantidade": "Não validada"},
+        ]
+        report_bytes = build_report_xlsx(
+            self.all_pending, self.all_pending, diagnostic_rows=diagnostic_rows
+        )
+
+        with pd.ExcelFile(BytesIO(report_bytes)) as report:
+            self.assertEqual(report.sheet_names[-1], "Diagnóstico ERP")
+            diagnostics = pd.read_excel(report, sheet_name="Diagnóstico ERP")
+
+        self.assertEqual(diagnostics["Indicador"].tolist(), [
+            "Linhas sem Financeiro", "Equivalência Expedicao/Expedido"
+        ])
+
 
 if __name__ == "__main__":
     unittest.main()

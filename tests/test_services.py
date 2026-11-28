@@ -4,7 +4,12 @@ from io import BytesIO
 
 import pandas as pd
 
-from services import generate_report, prepare_dashboard, process_workbook
+from services import (
+    generate_report,
+    prepare_dashboard,
+    process_workbook,
+    process_workbook_with_diagnostics,
+)
 
 
 class PrepareDashboardTests(unittest.TestCase):
@@ -71,13 +76,143 @@ class ServiceIntegrationTests(unittest.TestCase):
             source.to_excel(writer, index=False)
         return output.getvalue()
 
-    def test_process_workbook_preserves_pending_and_raw_contract(self):
+    def test_process_workbook_preserves_canonical_reference_result(self):
         pending, raw = process_workbook(self.make_xlsx(), date(2025, 1, 10))
 
         self.assertEqual(pending["Romaneio"].tolist(), ["R1"])
         self.assertEqual(pending["Status"].tolist(), ["CRÍTICO"])
         self.assertEqual(pending["Dias"].tolist(), [3])
+        self.assertEqual(pending["Liberacao"].tolist(), ["07/01/2025 00:00"])
         self.assertEqual(raw["Romaneio"].tolist(), ["R1"])
+        self.assertIn("Faturamento", raw.columns)
+
+    def make_erp_xlsx(self):
+        source = pd.DataFrame(
+            [
+                ["R-ERP-1", "Cliente A", "T1", "2025-01-01", "2025-01-08", "", "inválida", 5, 50, "P1"],
+                ["R-ERP-2", "Cliente B", "T2", "2025-01-01", "2025-01-09", "OK", None, 2, None, "P2"],
+            ],
+            columns=[
+                "Romaneio", "Cliente", "Transportadora", "Lista", "Financeiro",
+                "Expedicao", "Faturamento", "Qtde [KG]", "Valor [R$]", "Pedido",
+            ],
+        )
+        output = BytesIO()
+        with pd.ExcelWriter(output, engine="openpyxl") as writer:
+            source.to_excel(writer, index=False)
+        return output.getvalue()
+
+    def test_erp_profile_uses_financeiro_for_rb01(self):
+        pending, raw = process_workbook(
+            self.make_erp_xlsx(), date(2025, 1, 10), profile="erp"
+        )
+
+        # Financeiro gives 2 and 1 days. Lista would make both older; Faturamento
+        # is intentionally invalid. Expedicao must not remove R-ERP-2.
+        self.assertEqual(pending["Romaneio"].tolist(), ["R-ERP-1", "R-ERP-2"])
+        self.assertEqual(pending["Dias"].tolist(), [2, 1])
+        self.assertEqual(pending["Status"].tolist(), ["ATENÇÃO", "NORMAL"])
+        self.assertIn("Financeiro", raw.columns)
+        self.assertEqual(raw["Romaneio"].tolist(), ["R-ERP-1", "R-ERP-2"])
+
+    def test_erp_diagnostics_report_unvalidated_dispatch_and_missing_fields(self):
+        result = process_workbook_with_diagnostics(
+            self.make_erp_xlsx(), date(2025, 1, 10), profile="erp"
+        )
+
+        self.assertTrue(result.diagnostics.expedicao_unvalidated)
+        self.assertEqual(result.diagnostics.rows_received, 2)
+        self.assertEqual(result.diagnostics.valid_monitoring_dates, 2)
+        self.assertEqual(result.diagnostics.missing_numeric_values["Valor [R$]"], 1)
+        self.assertEqual(len(result.pending), 2)
+
+    def test_unsafe_erp_romaneio_blocks_processing_and_report(self):
+        from services import ERPProcessingBlocked
+
+        source = pd.DataFrame(
+            [[1234567890123456, "A", "T1", "2025-01-08", "", 1, 10, "P1"]],
+            columns=[
+                "Romaneio", "Cliente", "Transportadora", "Financeiro",
+                "Expedicao", "Qtde [KG]", "Valor [R$]", "Pedido",
+            ],
+        )
+        output = BytesIO()
+        with pd.ExcelWriter(output, engine="openpyxl") as writer:
+            source.to_excel(writer, index=False)
+
+        result = process_workbook_with_diagnostics(
+            output.getvalue(), date(2025, 1, 10), profile="erp"
+        )
+        self.assertIsNone(result.pending)
+        self.assertIsNotNone(result.diagnostics.blocked_reason)
+        with self.assertRaises(ERPProcessingBlocked):
+            process_workbook(output.getvalue(), date(2025, 1, 10), profile="erp")
+        with self.assertRaisesRegex(ERPProcessingBlocked, "bloqueado"):
+            generate_report(result.pending, result.pending, result.diagnostics)
+
+    def test_numeric_diagnostics_distinguish_file_pending_and_filtered_scopes(self):
+        result = process_workbook_with_diagnostics(
+            self.make_erp_xlsx(), date(2025, 1, 10), profile="erp"
+        )
+        dashboard = prepare_dashboard(
+            result.pending,
+            carriers=["T1"],
+            diagnostics=result.diagnostics,
+            row_quality=result.row_quality,
+        )
+        diagnostics = dashboard.diagnostics
+        self.assertEqual(diagnostics.rows_received, 2)
+        self.assertEqual(diagnostics.valid_monitoring_dates, 2)
+        self.assertEqual(diagnostics.pending_source_rows, 2)
+        self.assertEqual(diagnostics.excluded_source_rows, 0)
+        self.assertEqual(diagnostics.missing_numeric_values["Valor [R$]"], 1)
+        self.assertEqual(diagnostics.pending_missing_numeric_values["Valor [R$]"], 1)
+        self.assertEqual(diagnostics.filtered_source_rows, 1)
+        self.assertEqual(diagnostics.filtered_missing_numeric_values["Valor [R$]"], 0)
+
+        report_bytes = generate_report(
+            result.pending, dashboard.view, diagnostics=diagnostics
+        )
+        with pd.ExcelFile(BytesIO(report_bytes)) as report:
+            diag = pd.read_excel(report, sheet_name="Diagnóstico ERP")
+        report_map = diag.set_index("Indicador")["Quantidade"].to_dict()
+        self.assertEqual(report_map["Arquivo — Valor [R$]: valores ausentes em linhas com Financeiro válido"], 1)
+        self.assertEqual(report_map["Pendentes — Valor [R$]: valores ausentes"], 1)
+        self.assertEqual(report_map["Visão filtrada — Valor [R$]: valores ausentes"], 0)
+
+    def test_invalid_and_missing_financeiro_rows_are_counted_and_excluded(self):
+        source = pd.DataFrame(
+            [
+                ["R-OK", "A", "T1", "2025-01-08", "", 1, 10, "P1"],
+                ["R-MISSING", "A", "T1", None, "", 1, 10, "P2"],
+                ["R-INVALID", "A", "T1", "data inválida sintética", "", 1, 10, "P3"],
+            ],
+            columns=["Romaneio", "Cliente", "Transportadora", "Financeiro", "Expedicao", "Qtde [KG]", "Valor [R$]", "Pedido"],
+        )
+        output = BytesIO()
+        with pd.ExcelWriter(output, engine="openpyxl") as writer:
+            source.to_excel(writer, index=False)
+
+        result = process_workbook_with_diagnostics(
+            output.getvalue(), date(2025, 1, 10), profile="erp"
+        )
+
+        self.assertEqual(result.diagnostics.rows_received, 3)
+        self.assertEqual(result.diagnostics.valid_monitoring_dates, 1)
+        self.assertEqual(result.diagnostics.missing_monitoring_dates, 1)
+        self.assertEqual(result.diagnostics.invalid_monitoring_dates, 1)
+        self.assertEqual(result.pending["Romaneio"].tolist(), ["R-OK"])
+        dashboard = prepare_dashboard(
+            result.pending,
+            diagnostics=result.diagnostics,
+            row_quality=result.row_quality,
+        )
+        self.assertEqual(dashboard.diagnostics.pending_source_rows, 1)
+        self.assertEqual(dashboard.diagnostics.excluded_source_rows, 2)
+
+    def test_unsupported_workbook_profile_is_rejected(self):
+        with self.assertRaisesRegex(ValueError, "Perfil de arquivo"):
+            process_workbook(self.make_xlsx(), date(2025, 1, 10), profile="automatic")
 
     def test_generate_report_delegates_to_existing_xlsx_contract(self):
         pending, _ = process_workbook(self.make_xlsx(), date(2025, 1, 10))
@@ -88,6 +223,42 @@ class ServiceIntegrationTests(unittest.TestCase):
                 report.sheet_names,
                 ["Pendentes filtrados", "Resumo filtrado", "Todos pendentes", "Resumo todos"],
             )
+
+    def test_erp_report_includes_import_diagnostics(self):
+        result = process_workbook_with_diagnostics(
+            self.make_erp_xlsx(), date(2025, 1, 10), profile="erp"
+        )
+        dashboard = prepare_dashboard(
+            result.pending,
+            carriers=["T1"],
+            diagnostics=result.diagnostics,
+            row_quality=result.row_quality,
+        )
+        report_bytes = generate_report(
+            result.pending, dashboard.view, diagnostics=dashboard.diagnostics
+        )
+
+        with pd.ExcelFile(BytesIO(report_bytes)) as report:
+            self.assertEqual(
+                report.sheet_names,
+                ["Pendentes filtrados", "Resumo filtrado", "Todos pendentes", "Resumo todos", "Diagnóstico ERP"],
+            )
+            diagnostics = pd.read_excel(report, sheet_name="Diagnóstico ERP")
+            filtered = pd.read_excel(report, sheet_name="Pendentes filtrados")
+            complete = pd.read_excel(report, sheet_name="Todos pendentes")
+            filtered_summary = pd.read_excel(report, sheet_name="Resumo filtrado")
+        diagnostic_map = diagnostics.set_index("Indicador")["Quantidade"].to_dict()
+        self.assertEqual(diagnostic_map["Linhas recebidas"], 2)
+        self.assertEqual(diagnostic_map["Equivalência Expedicao/Expedido"], "Não validada")
+        self.assertEqual(filtered["Romaneio"].tolist(), ["R-ERP-1"])
+        self.assertEqual(complete["Romaneio"].tolist(), ["R-ERP-1", "R-ERP-2"])
+        self.assertEqual(filtered_summary["Transportadora"].tolist(), ["T1"])
+        self.assertEqual(
+            diagnostic_map[
+                "Visão filtrada — Valor [R$]: valores ausentes"
+            ],
+            0,
+        )
 
     def test_services_import_without_streamlit(self):
         import subprocess

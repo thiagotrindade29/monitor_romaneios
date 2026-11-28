@@ -66,6 +66,39 @@ class CoreTests(unittest.TestCase):
 
         self.assertEqual(pending["Romaneio"].tolist(), ["R-P"])
 
+    def test_no_valid_reference_dates_returns_empty_pending_contract(self):
+        raw = pd.DataFrame(
+            [["R1", "Cliente A", "Transp 1", None, "", 1, 10, "P1"]],
+            columns=[
+                "Romaneio", "Cliente", "Transportadora", "Faturamento", "Expedido",
+                "Qtde [KG]", "Valor [R$]", "Pedido",
+            ],
+        )
+
+        pending, returned_raw = process_dataframe(raw, date(2025, 1, 10))
+
+        self.assertTrue(pending.empty)
+        self.assertEqual(
+            pending.columns.tolist(),
+            [
+                "Romaneio", "Cliente", "Transportadora", "Quantidade_KG", "Valor",
+                "Liberacao", "Expedido", "Pedidos", "Dias", "Status",
+            ],
+        )
+        pd.testing.assert_frame_equal(returned_raw, raw)
+
+    def test_empty_date_result_still_requires_processing_columns(self):
+        raw = pd.DataFrame(
+            [["R1", "Cliente A", "Transp 1", None, "", 1, 10]],
+            columns=[
+                "Romaneio", "Cliente", "Transportadora", "Faturamento", "Expedido",
+                "Qtde [KG]", "Valor [R$]",
+            ],
+        )
+
+        with self.assertRaises(KeyError):
+            process_dataframe(raw, date(2025, 1, 10))
+
     def test_processing_columns_not_in_explicit_validation_raise_key_error(self):
         columns = [
             "Romaneio", "Cliente", "Transportadora", "Faturamento", "Expedido",
