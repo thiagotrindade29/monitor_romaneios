@@ -12,9 +12,13 @@ from services import (
 
 st.set_page_config(page_title="Monitor de Romaneios", page_icon="📦", layout="wide")
 
+# Change this token when the cached ProcessedWorkbook contract changes. The
+# Streamlit cache hashes this function and its arguments, not service internals.
+PROCESSING_CACHE_VERSION = "erp-quality-scope-v2"
+
 
 @st.cache_data(show_spinner="Processando arquivo XLSX...")
-def cached_process_file(file_bytes, reference_date, profile):
+def cached_process_file(file_bytes, reference_date, profile, cache_version):
     return process_workbook_with_diagnostics(file_bytes, reference_date, profile)
 
 
@@ -47,7 +51,9 @@ with st.sidebar:
 file = st.file_uploader("Carregue o arquivo XLSX", type=["xlsx"])
 if file:
     try:
-        processed = cached_process_file(file.getvalue(), ref_date, file_profile)
+        processed = cached_process_file(
+            file.getvalue(), ref_date, file_profile, PROCESSING_CACHE_VERSION
+        )
         pending, raw = processed.pending, processed.raw
         diagnostics = processed.diagnostics
         if diagnostics is not None:
@@ -72,10 +78,15 @@ if file:
                 )
             if diagnostics.numeric_identifier_cells:
                 st.warning(
-                    f"{diagnostics.numeric_identifier_cells} identificador(es) chegaram "
-                    "como número; zeros à esquerda ou precisão perdidos na origem "
-                    "não podem ser reconstruídos. "
-                    f"Células com risco detectado: {diagnostics.unsafe_numeric_identifier_cells}."
+                    f"Identificadores: {diagnostics.numeric_identifier_cells} chegaram "
+                    f"como número e {diagnostics.text_identifier_cells} como texto "
+                    "(preservados). "
+                    "Riscos numéricos detectados: "
+                    f"{diagnostics.unsafe_numeric_identifier_cells}; "
+                    f"romaneios bloqueados: {diagnostics.blocked_romaneio_cells}. "
+                    "Risco detectado zero não confirma preservação integral: zeros à "
+                    "esquerda eventualmente perdidos antes da importação não podem ser "
+                    "verificados nem reconstruídos."
                 )
             if diagnostics.blocked_reason:
                 st.error(
@@ -149,34 +160,56 @@ if file:
 
         if dashboard.diagnostics is not None:
             scoped = dashboard.diagnostics
-            file_incomplete = {
-                column: diagnostics.missing_numeric_values.get(column, 0)
-                + diagnostics.invalid_numeric_values.get(column, 0)
-                for column in ("Qtde [KG]", "Valor [R$]")
-            }
-            file_incomplete = {column: count for column, count in file_incomplete.items() if count}
-            if file_incomplete:
-                details = "; ".join(
-                    f"{column}: {count} célula(s) ausente(s) ou inválida(s)"
-                    for column, count in file_incomplete.items()
+            if (
+                diagnostics.missing_numeric_values is None
+                or diagnostics.invalid_numeric_values is None
+            ):
+                st.caption("Diagnóstico numérico global não calculado nesta execução.")
+            else:
+                file_incomplete = {
+                    column: diagnostics.missing_numeric_values.get(column, 0)
+                    + diagnostics.invalid_numeric_values.get(column, 0)
+                    for column in ("Qtde [KG]", "Valor [R$]")
+                }
+                file_incomplete = {
+                    column: count for column, count in file_incomplete.items() if count
+                }
+                if file_incomplete:
+                    details = "; ".join(
+                        f"{column}: {count} célula(s) ausente(s) ou inválida(s)"
+                        for column, count in file_incomplete.items()
+                    )
+                    st.caption(
+                        "Diagnóstico do arquivo (linhas com Financeiro válido): "
+                        + details
+                    )
+
+            if (
+                scoped.filtered_missing_numeric_values is None
+                or scoped.filtered_invalid_numeric_values is None
+            ):
+                st.caption(
+                    "Diagnóstico numérico da visão filtrada não calculado nesta "
+                    "execução; os totais dessa visão não foram avaliados quanto a "
+                    "valores ausentes ou inválidos."
                 )
-                st.caption("Diagnóstico do arquivo (linhas com Financeiro válido): " + details)
-            filtered_incomplete = {
-                column: scoped.filtered_missing_numeric_values.get(column, 0)
-                + scoped.filtered_invalid_numeric_values.get(column, 0)
-                for column in ("Qtde [KG]", "Valor [R$]")
-            }
-            filtered_incomplete = {
-                column: count for column, count in filtered_incomplete.items() if count
-            }
-            if filtered_incomplete:
-                details = "; ".join(
-                    f"{column}: {count} célula(s) ausente(s) ou inválida(s)"
+            else:
+                filtered_incomplete = {
+                    column: scoped.filtered_missing_numeric_values.get(column, 0)
+                    + scoped.filtered_invalid_numeric_values.get(column, 0)
+                    for column in ("Qtde [KG]", "Valor [R$]")
+                }
+                filtered_incomplete = {
+                    column: count
                     for column, count in filtered_incomplete.items()
-                )
-                st.warning(
-                    "Totais da visão filtrada são parciais: " + details
-                )
+                    if count
+                }
+                if filtered_incomplete:
+                    details = "; ".join(
+                        f"{column}: {count} célula(s) ausente(s) ou inválida(s)"
+                        for column, count in filtered_incomplete.items()
+                    )
+                    st.warning("Totais da visão filtrada são parciais: " + details)
 
         st.divider()
         st.caption("Indicadores e análises abaixo refletem os filtros selecionados.")

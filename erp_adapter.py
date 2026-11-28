@@ -53,6 +53,7 @@ class ERPImportDiagnostics:
     missing_numeric_values: dict[str, int] = field(default_factory=dict)
     invalid_numeric_values: dict[str, int] = field(default_factory=dict)
     numeric_identifier_cells: int = 0
+    text_identifier_cells: int = 0
     unsafe_numeric_identifier_cells: int = 0
     blocked_romaneio_cells: int = 0
     expedicao_unvalidated: bool = False
@@ -109,6 +110,7 @@ class ERPImportDiagnostics:
             {"Indicador": "Linhas com Financeiro inválido", "Quantidade": self.invalid_monitoring_dates},
             {"Indicador": "Datas textuais ambíguas (incluídas em inválidas)", "Quantidade": self.ambiguous_monitoring_dates},
             {"Indicador": "Identificadores armazenados como número", "Quantidade": self.numeric_identifier_cells},
+            {"Indicador": "Identificadores textuais preservados", "Quantidade": self.text_identifier_cells},
             {"Indicador": "Identificadores numéricos com risco de precisão", "Quantidade": self.unsafe_numeric_identifier_cells},
             {"Indicador": "Identificadores de romaneio que bloquearam o processamento", "Quantidade": self.blocked_romaneio_cells},
             {"Indicador": "Expedicao usado como Expedido", "Quantidade": "Não"},
@@ -264,12 +266,18 @@ def adapt_erp_export(raw: pd.DataFrame) -> ERPAdaptation:
         adapted[internal_name] = source[source_name]
 
     numeric_identifier_cells = 0
+    text_identifier_cells = 0
     unsafe_numeric_identifier_cells = 0
     unsafe_romaneio_cells = 0
     for column in ("Romaneio", "Pedido"):
         normalized = adapted[column].map(_normalize_identifier)
         adapted[column] = normalized.map(lambda result: result[0])
         numeric_identifier_cells += int(normalized.map(lambda result: result[1]).sum())
+        text_identifier_cells += int(
+            normalized.map(
+                lambda result: bool(result[0]) and not result[1] and not result[2]
+            ).sum()
+        )
         unsafe_numeric_identifier_cells += int(
             (normalized.map(lambda result: result[1])
              & normalized.map(lambda result: result[2])).sum()
@@ -330,6 +338,7 @@ def adapt_erp_export(raw: pd.DataFrame) -> ERPAdaptation:
         missing_numeric_values=missing_numeric_values,
         invalid_numeric_values=invalid_numeric_values,
         numeric_identifier_cells=numeric_identifier_cells,
+        text_identifier_cells=text_identifier_cells,
         unsafe_numeric_identifier_cells=unsafe_numeric_identifier_cells,
         blocked_romaneio_cells=unsafe_romaneio_cells,
         expedicao_unvalidated=has_expedicao,

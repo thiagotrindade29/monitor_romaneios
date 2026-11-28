@@ -48,6 +48,8 @@ class ERPAdapterTests(unittest.TestCase):
         self.assertEqual(result.data["Expedicao_ERP"].tolist(), ["", "OK"])
         self.assertEqual(result.data["Expedido"].tolist(), ["", ""])
         self.assertTrue(result.diagnostics.expedicao_unvalidated)
+        self.assertEqual(result.diagnostics.numeric_identifier_cells, 2)
+        self.assertEqual(result.diagnostics.text_identifier_cells, 2)
         self.assertNotIn("Faturamento", result.data.columns)
         self.assertNotIn("Lista", result.data.columns)
 
@@ -173,6 +175,7 @@ class ERPAdapterTests(unittest.TestCase):
         self.assertEqual(result.data.loc[0, "Romaneio"], long_text)
         self.assertEqual(result.data.loc[0, "Pedido"], "1234567890123456")
         self.assertEqual(result.diagnostics.numeric_identifier_cells, 1)
+        self.assertEqual(result.diagnostics.text_identifier_cells, 1)
         self.assertEqual(result.diagnostics.unsafe_numeric_identifier_cells, 1)
 
     def test_safe_text_numeric_zero_padded_and_masked_identifiers_are_preserved(self):
