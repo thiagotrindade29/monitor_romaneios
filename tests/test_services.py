@@ -85,6 +85,10 @@ class ServiceIntegrationTests(unittest.TestCase):
         self.assertEqual(pending["Liberacao"].tolist(), ["07/01/2025 00:00"])
         self.assertEqual(raw["Romaneio"].tolist(), ["R1"])
         self.assertIn("Faturamento", raw.columns)
+        processed = process_workbook_with_diagnostics(
+            self.make_xlsx(), date(2025, 1, 10)
+        )
+        self.assertIsNone(processed.unmonitored_records)
 
     def make_erp_xlsx(self):
         source = pd.DataFrame(
@@ -126,6 +130,41 @@ class ServiceIntegrationTests(unittest.TestCase):
         self.assertEqual(result.diagnostics.missing_numeric_values["Valor [R$]"], 1)
         self.assertEqual(len(result.pending), 2)
 
+    def test_erp_service_transports_physical_line_queue_separately_from_pending(self):
+        from openpyxl import Workbook
+
+        workbook = Workbook()
+        worksheet = workbook.active
+        worksheet.append(
+            ["Romaneio", "Cliente", "Transportadora", "Financeiro", "Expedicao", "Qtde [KG]", "Valor [R$]", "Pedido"]
+        )
+        worksheet.append(["R-MISSING", "A", "T1", None, "", 1, 10, "P1"])
+        worksheet.append([None] * 8)
+        worksheet.append(["R-AMBIG", "A", "T1", "01-02-2025", "", 2, 20, "P2"])
+        worksheet.append(["R-VALID", "A", "T1", "2025-01-07", "", 3, 30, "P3"])
+        output = BytesIO()
+        workbook.save(output)
+
+        result = process_workbook_with_diagnostics(
+            output.getvalue(), date(2025, 1, 10), profile="erp"
+        )
+        dashboard = prepare_dashboard(
+            result.pending,
+            diagnostics=result.diagnostics,
+            row_quality=result.row_quality,
+        )
+
+        self.assertEqual(result.unmonitored_records["source_row"].tolist(), [2, 4])
+        self.assertEqual(
+            result.unmonitored_records["date_status"].tolist(), ["missing", "ambiguous"]
+        )
+        self.assertEqual(result.pending["Romaneio"].tolist(), ["R-VALID"])
+        self.assertEqual(dashboard.view["Romaneio"].tolist(), ["R-VALID"])
+        self.assertEqual(
+            dashboard.status_counts, {"CRÍTICO": 1, "ATENÇÃO": 0, "NORMAL": 0}
+        )
+        self.assertNotIn("source_row", result.raw.columns)
+
     def test_unsafe_erp_romaneio_blocks_processing_and_report(self):
         from services import ERPProcessingBlocked
 
@@ -145,6 +184,7 @@ class ServiceIntegrationTests(unittest.TestCase):
         )
         self.assertIsNone(result.pending)
         self.assertIsNotNone(result.diagnostics.blocked_reason)
+        self.assertIsNone(result.unmonitored_records)
         with self.assertRaises(ERPProcessingBlocked):
             process_workbook(output.getvalue(), date(2025, 1, 10), profile="erp")
         with self.assertRaisesRegex(ERPProcessingBlocked, "bloqueado"):

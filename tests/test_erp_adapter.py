@@ -115,6 +115,56 @@ class ERPAdapterTests(unittest.TestCase):
         self.assertEqual(diagnostics.ambiguous_monitoring_dates, 2)
         self.assertTrue(result.data[MONITORING_DATE_COLUMN].isna().iloc[1:].all())
 
+    def test_unmonitored_queue_uses_existing_date_statuses_and_source_rows(self):
+        source = pd.DataFrame(
+            [
+                ["R-MISSING", "A", "T1", None, "", 1, 10, "P1", "2025-01-08", "2025-01-01"],
+                ["R-INVALID", "B", "T1", "x" * 180, "", 1, 10, "P2", "2025-01-08", "2025-01-01"],
+                ["R-AMBIG", "C", "T1", "01-02-2025", "", 1, 10, "P3", "2025-01-08", "2025-01-01"],
+                ["R-VALID", "D", "T1", "2025-01-08", "", 1, 10, "P4", "2025-01-08", "2025-01-01"],
+            ],
+            columns=[
+                "Romaneio", "Cliente", "Transportadora", "Financeiro", "Expedicao",
+                "Qtde [KG]", "Valor [R$]", "Pedido", "Faturamento", "Lista",
+            ],
+        )
+
+        result = adapt_erp_export(source, source_row_numbers=[2, 4, 5, 6])
+
+        queue = result.unmonitored_records
+        self.assertEqual(queue["source_row"].tolist(), [2, 4, 5])
+        self.assertEqual(
+            queue["romaneio"].tolist(), ["R-MISSING", "R-INVALID", "R-AMBIG"]
+        )
+        self.assertEqual(
+            queue["date_status"].tolist(), ["missing", "invalid", "ambiguous"]
+        )
+        self.assertIsNone(queue.loc[0, "financial_original"])
+        self.assertEqual(len(queue.loc[1, "financial_original"]), 120)
+        self.assertTrue(queue.loc[1, "financial_original"].endswith("..."))
+        self.assertEqual(queue.loc[2, "financial_original"], "01-02-2025")
+        self.assertEqual(result.diagnostics.missing_monitoring_dates, 1)
+        self.assertEqual(result.diagnostics.invalid_monitoring_dates, 2)
+        self.assertEqual(result.diagnostics.ambiguous_monitoring_dates, 1)
+        self.assertEqual(len(result.data), 4)
+        self.assertEqual(result.data[MONITORING_DATE_COLUMN].isna().sum(), 3)
+
+    def test_unmonitored_queue_never_displays_unsafe_identifier(self):
+        source = self.make_source().iloc[:1].copy()
+        source.loc[0, " Romaneio "] = 1234567890123456
+        source.loc[0, "Financeiro"] = None
+
+        result = adapt_erp_export(source, source_row_numbers=[7])
+
+        self.assertIsNone(result.data)
+        self.assertIsNotNone(result.diagnostics.blocked_reason)
+        self.assertIsNone(result.unmonitored_records.loc[0, "romaneio"])
+        self.assertEqual(result.unmonitored_records.loc[0, "source_row"], 7)
+
+    def test_source_row_count_must_match_adapter_rows(self):
+        with self.assertRaisesRegex(ValueError, "quantidade de linhas de origem"):
+            adapt_erp_export(self.make_source(), source_row_numbers=[2])
+
     def test_supported_text_dates_use_documented_day_first_format(self):
         for text, expected in (
             ("25/11/2026", "2026-11-25"),

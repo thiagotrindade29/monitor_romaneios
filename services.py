@@ -6,7 +6,7 @@ from datetime import date
 import pandas as pd
 
 from core import count_by_status, process_dataframe, process_file, summarize_by_carrier
-from data_loader import read_xlsx_preserving_headers
+from data_loader import read_xlsx_preserving_headers_with_row_numbers
 from erp_adapter import (
     ERPImportDiagnostics,
     MONITORING_DATE_COLUMN,
@@ -35,6 +35,7 @@ class ProcessedWorkbook:
     raw: pd.DataFrame
     diagnostics: ERPImportDiagnostics | None = None
     row_quality: pd.DataFrame | None = None
+    unmonitored_records: pd.DataFrame | None = None
 
 
 class ERPProcessingBlocked(ValueError):
@@ -66,14 +67,19 @@ def process_workbook_with_diagnostics(
         pending, raw = process_file(file_bytes, reference_date)
         return ProcessedWorkbook(pending=pending, raw=raw)
     if profile == "erp":
-        raw = read_xlsx_preserving_headers(file_bytes)
-        adaptation = adapt_erp_export(raw)
+        raw, source_row_numbers = read_xlsx_preserving_headers_with_row_numbers(
+            file_bytes
+        )
+        adaptation = adapt_erp_export(raw, source_row_numbers)
         if adaptation.data is None:
             return ProcessedWorkbook(
                 pending=None,
                 raw=raw,
                 diagnostics=adaptation.diagnostics,
                 row_quality=adaptation.row_quality,
+                # A blocked workbook keeps the existing stop path; the queue is
+                # not exposed as an alternate route around that block.
+                unmonitored_records=None,
             )
         pending, _ = process_dataframe(
             adaptation.data,
@@ -81,7 +87,11 @@ def process_workbook_with_diagnostics(
             reference_date_column=MONITORING_DATE_COLUMN,
         )
         return ProcessedWorkbook(
-            pending, raw, adaptation.diagnostics, adaptation.row_quality
+            pending,
+            raw,
+            adaptation.diagnostics,
+            adaptation.row_quality,
+            adaptation.unmonitored_records,
         )
     raise ValueError("Perfil de arquivo não suportado.")
 

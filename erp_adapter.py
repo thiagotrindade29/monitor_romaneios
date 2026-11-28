@@ -136,9 +136,17 @@ class ERPImportDiagnostics:
 
 @dataclass(frozen=True)
 class ERPAdaptation:
+    """Adapted operational data plus independent import diagnostics.
+
+    ``unmonitored_records`` contains only rows whose existing Financeiro date
+    status is not valid. Physical source rows are populated when supplied by the
+    XLSX loader; direct DataFrame callers have no asserted worksheet position.
+    """
+
     data: pd.DataFrame | None
     diagnostics: ERPImportDiagnostics
     row_quality: pd.DataFrame
+    unmonitored_records: pd.DataFrame = field(default_factory=pd.DataFrame)
 
 
 def _is_empty(value) -> bool:
@@ -225,6 +233,20 @@ def _normalize_date_column(values: pd.Series):
     return pd.to_datetime(dates), statuses
 
 
+def _safe_original_value(value, max_length: int = 120) -> str | None:
+    """Return a bounded scalar representation without interpreting the value."""
+    if _is_empty(value):
+        return None
+    if not isinstance(value, (str, bool, Integral, Real, date, datetime, pd.Timestamp)):
+        return None
+    if isinstance(value, Real) and not math.isfinite(float(value)):
+        return None
+    text = str(value)
+    if len(text) > max_length:
+        return text[: max_length - 3] + "..."
+    return text
+
+
 def _normalize_numeric_column(values: pd.Series, relevant_rows: pd.Series):
     empty = values.map(_is_empty)
     numeric = pd.to_numeric(values.where(~empty), errors="coerce")
@@ -237,14 +259,22 @@ def _normalize_numeric_column(values: pd.Series, relevant_rows: pd.Series):
     return numeric, int((empty & relevant_rows).sum()), int((invalid & relevant_rows).sum())
 
 
-def adapt_erp_export(raw: pd.DataFrame) -> ERPAdaptation:
-    """Return normalized data plus diagnostics; values are never guessed.
+def adapt_erp_export(
+    raw: pd.DataFrame, source_row_numbers: list[int] | None = None
+) -> ERPAdaptation:
+    """Return normalized data and a separate queue for invalid Financeiro rows.
 
     Empty or invalid Financeiro dates become ``NaT`` and are excluded from time
     metrics by the existing core. Empty or invalid numeric values remain
-    missing, so totals are partial and explicitly marked in diagnostics.
+    missing, so totals are partial and explicitly marked in diagnostics. The
+    queue uses the date statuses calculated below and never supplies operational
+    data or fallback dates. ``source_row_numbers`` comes from the XLSX reader;
+    callers with only a DataFrame may omit it, in which case source rows are null.
     """
     source = _normalize_headers(raw)
+    if source_row_numbers is not None and len(source_row_numbers) != len(source):
+        raise ValueError("A quantidade de linhas de origem não corresponde aos dados ERP.")
+    physical_rows = source_row_numbers or [None] * len(source)
     missing = [column for column in ERP_TO_INTERNAL if column not in source.columns]
     if missing:
         raise ERPAdapterError("Colunas ERP obrigatórias ausentes: " + ", ".join(missing))
@@ -269,6 +299,7 @@ def adapt_erp_export(raw: pd.DataFrame) -> ERPAdaptation:
     text_identifier_cells = 0
     unsafe_numeric_identifier_cells = 0
     unsafe_romaneio_cells = 0
+    safe_romaneio_for_display = [False] * len(adapted)
     for column in ("Romaneio", "Pedido"):
         normalized = adapted[column].map(_normalize_identifier)
         adapted[column] = normalized.map(lambda result: result[0])
@@ -284,6 +315,9 @@ def adapt_erp_export(raw: pd.DataFrame) -> ERPAdaptation:
         )
         if column == "Romaneio":
             unsafe_romaneio_cells = int(normalized.map(lambda result: result[2]).sum())
+            safe_romaneio_for_display = [
+                bool(result[0]) and not result[2] for result in normalized.tolist()
+            ]
 
     if has_expedicao:
         # Preserve the ERP source but never let it exclude a row from pending.
@@ -344,8 +378,54 @@ def adapt_erp_export(raw: pd.DataFrame) -> ERPAdaptation:
         expedicao_unvalidated=has_expedicao,
         blocked_reason=blocked_reason,
     )
+    status_reasons = {
+        "missing": "O campo Financeiro está vazio.",
+        "invalid": "O valor de Financeiro não corresponde a um formato aceito.",
+        "ambiguous": "O valor de Financeiro é ambíguo e não foi interpretado.",
+    }
+    source_financial = source["Financeiro"].tolist()
+    diagnostic_records = []
+    for position, status in enumerate(date_statuses.tolist()):
+        if status == "valid":
+            continue
+        diagnostic_records.append(
+            {
+                "source_row": physical_rows[position],
+                "romaneio": (
+                    adapted["Romaneio"].iloc[position]
+                    if safe_romaneio_for_display[position]
+                    else None
+                ),
+                "date_status": status,
+                "reason": status_reasons[status],
+                "financial_original": _safe_original_value(
+                    source_financial[position]
+                ),
+            }
+        )
+    unmonitored_records = pd.DataFrame(
+        {
+            "source_row": pd.array(
+                [record["source_row"] for record in diagnostic_records], dtype="Int64"
+            ),
+            "romaneio": pd.Series(
+                [record["romaneio"] for record in diagnostic_records], dtype="object"
+            ),
+            "date_status": pd.Series(
+                [record["date_status"] for record in diagnostic_records], dtype="object"
+            ),
+            "reason": pd.Series(
+                [record["reason"] for record in diagnostic_records], dtype="object"
+            ),
+            "financial_original": pd.Series(
+                [record["financial_original"] for record in diagnostic_records],
+                dtype="object",
+            ),
+        }
+    )
     return ERPAdaptation(
         None if blocked_reason else adapted.reset_index(drop=True),
         diagnostics,
         row_quality.reset_index(drop=True),
+        unmonitored_records,
     )

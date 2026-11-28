@@ -3,7 +3,12 @@ from io import BytesIO
 
 import pandas as pd
 
-from data_loader import REQUIRED, load_xlsx
+from data_loader import (
+    REQUIRED,
+    load_xlsx,
+    read_xlsx_preserving_headers,
+    read_xlsx_preserving_headers_with_row_numbers,
+)
 
 
 class DataLoaderTests(unittest.TestCase):
@@ -56,6 +61,29 @@ class DataLoaderTests(unittest.TestCase):
     def test_invalid_xlsx_keeps_pandas_value_error(self):
         with self.assertRaises(ValueError):
             load_xlsx(b"not an xlsx workbook")
+
+    def test_erp_reader_preserves_physical_rows_across_blank_rows_and_legacy_contract(self):
+        from openpyxl import Workbook
+
+        workbook = Workbook()
+        worksheet = workbook.active
+        worksheet.append(
+            ["Romaneio", "Cliente", "Transportadora", "Financeiro", "Expedicao", "Qtde [KG]", "Valor [R$]", "Pedido"]
+        )
+        worksheet.append(["R1", "A", "T1", None, "", 1, 10, "P1"])
+        worksheet.append([None] * 8)
+        worksheet.append(["R2", "B", "T2", "data inválida sintética", "", 2, 20, "P2"])
+        output = BytesIO()
+        workbook.save(output)
+
+        raw, source_rows = read_xlsx_preserving_headers_with_row_numbers(
+            output.getvalue()
+        )
+        legacy_raw = read_xlsx_preserving_headers(output.getvalue())
+
+        self.assertEqual(source_rows, [2, 4])
+        self.assertEqual(raw["Romaneio"].tolist(), ["R1", "R2"])
+        pd.testing.assert_frame_equal(raw, legacy_raw)
 
 
 if __name__ == "__main__":

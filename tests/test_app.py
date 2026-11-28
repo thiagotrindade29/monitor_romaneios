@@ -45,6 +45,10 @@ class AppIntegrationTests(unittest.TestCase):
         app.run()
         self.assertFalse(app.exception)
         self.assertEqual(app.metric[0].value, "2")
+        self.assertEqual(app.multiselect[0].value, [])
+        self.assertFalse(
+            any("Registros não monitorados por Financeiro" in item.value for item in app.subheader)
+        )
         self.assertEqual(len(app.get("download_button")), 1)
 
         app.multiselect[1].set_value(["T1"])
@@ -52,6 +56,10 @@ class AppIntegrationTests(unittest.TestCase):
         app.run()
         self.assertFalse(app.exception)
         self.assertEqual(app.metric[0].value, "1")
+        filter_summary = " ".join(item.value for item in app.caption)
+        self.assertIn("Filtros ativos", filter_summary)
+        self.assertIn("Transportadora: T1", filter_summary)
+        self.assertIn("Cliente: A", filter_summary)
 
         app.multiselect[0].set_value(["CRÍTICO"])
         app.run()
@@ -65,6 +73,10 @@ class AppIntegrationTests(unittest.TestCase):
         self.assertFalse(app.exception)
         self.assertEqual(app.metric[0].value, "2")
         self.assertEqual(len(app.get("download_button")), 1)
+        self.assertTrue(
+            any("Sem filtros restritivos" in item.value for item in app.caption)
+        )
+        self.assertIn("visão filtrada e todos os pendentes", app.get("download_button")[0].label)
 
     def test_erp_profile_displays_quality_warnings_and_keeps_expedicao_pending(self):
         content = self.make_xlsx(
@@ -94,6 +106,39 @@ class AppIntegrationTests(unittest.TestCase):
         info_text = " ".join(item.value for item in app.info)
         self.assertIn("Financeiro válido", info_text)
         self.assertIn("Financeiro inválido", info_text)
+
+    def test_erp_unmonitored_queue_is_separate_from_operational_metrics(self):
+        content = self.make_xlsx(
+            pd.DataFrame(
+                [
+                    ["R-MISSING", "A", "T1", None, "", 5, 20, "P1"],
+                    ["R-INVALID", "B", "T1", "data inválida sintética", "", 3, 10, "P2"],
+                    ["R-AMBIG", "C", "T1", "01-02-2025", "", 2, 8, "P3"],
+                    ["R-VALID", "D", "T1", "2025-01-07", "", 1, 5, "P4"],
+                ],
+                columns=[
+                    "Romaneio", "Cliente", "Transportadora", "Financeiro",
+                    "Expedicao", "Qtde [KG]", "Valor [R$]", "Pedido",
+                ],
+            )
+        )
+        app = self.app()
+        app.date_input[0].set_value(date(2025, 1, 10))
+        app.selectbox[0].select("Exportação ERP")
+        app.file_uploader[0].set_value(("erp-fila-sintetico.xlsx", content, XLSX_MIME))
+        app.run()
+
+        self.assertFalse(app.exception)
+        self.assertEqual(app.metric[0].value, "1")
+        self.assertEqual(app.metric[1].value, "1")
+        self.assertTrue(
+            any("Registros não monitorados por Financeiro" in item.value for item in app.subheader)
+        )
+        captions = " ".join(item.value for item in app.caption)
+        self.assertIn("3 registro(s) não monitorado(s)", captions)
+        self.assertIn("Financeiro ausente: 1", captions)
+        self.assertIn("Financeiro inválido: 1", captions)
+        self.assertIn("Financeiro ambíguo: 1", captions)
 
     def test_erp_empty_time_view_still_exposes_diagnostics_and_report(self):
         content = self.make_xlsx(
@@ -140,6 +185,9 @@ class AppIntegrationTests(unittest.TestCase):
         self.assertEqual(app.metric[1].value, "1")  # Financeiro: 9 dias
         self.assertEqual(app.metric[0].value, "1")
         self.assertTrue(any("Financeiro válido" in item.value for item in app.info))
+        self.assertFalse(
+            any("Registros não monitorados por Financeiro" in item.value for item in app.subheader)
+        )
 
     def test_unsafe_erp_identifier_stops_before_metrics_or_download(self):
         content = self.make_xlsx(
@@ -160,6 +208,9 @@ class AppIntegrationTests(unittest.TestCase):
         self.assertTrue(any("Processamento interrompido" in item.value for item in app.error))
         self.assertEqual(len(app.metric), 0)
         self.assertEqual(len(app.get("download_button")), 0)
+        self.assertFalse(
+            any("Registros não monitorados por Financeiro" in item.value for item in app.subheader)
+        )
 
     def test_numeric_identifier_message_does_not_claim_zero_risk_is_proof(self):
         content = self.make_xlsx(
@@ -207,6 +258,7 @@ class AppIntegrationTests(unittest.TestCase):
             diagnostics=diagnostics,
             row_quality=None,
         )
+        del cached_result.unmonitored_records
         app_path = Path(__file__).resolve().parents[1] / "app.py"
 
         with patch(
@@ -225,6 +277,9 @@ class AppIntegrationTests(unittest.TestCase):
                 "Diagnóstico numérico da visão filtrada não calculado" in item.value
                 for item in app.caption
             )
+        )
+        self.assertFalse(
+            any("Registros não monitorados por Financeiro" in item.value for item in app.subheader)
         )
         self.assertEqual(len(app.get("download_button")), 1)
 
