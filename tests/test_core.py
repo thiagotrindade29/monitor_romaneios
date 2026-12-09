@@ -235,6 +235,30 @@ class CoreTests(unittest.TestCase):
         self.assertEqual(summary["Kg"], 7)
         self.assertEqual(summary["Criticos"], 1)
 
+    def test_carrier_summary_tie_break_by_kg_descending(self):
+        """Same Criticos → higher Kg comes first, even when its name sorts last."""
+        pending = pd.DataFrame(
+            [
+                {"Romaneio": "R1", "Transportadora": "A_LEVE", "Quantidade_KG": 5, "Status": "CRÍTICO"},
+                {"Romaneio": "R2", "Transportadora": "Z_PESADA", "Quantidade_KG": 10, "Status": "CRÍTICO"},
+            ]
+        )
+        summary = summarize_by_carrier(pending)
+        self.assertEqual(summary["Transportadora"].tolist(), ["Z_PESADA", "A_LEVE"])
+
+    def test_carrier_summary_tie_break_by_name_alphabetical(self):
+        """Same Criticos and same Kg → alphabetical by Transportadora (documents the order;
+        groupby already yields carriers alphabetically)."""
+        pending = pd.DataFrame(
+            [
+                {"Romaneio": "R1", "Transportadora": "ZEBRA", "Quantidade_KG": 5, "Status": "CRÍTICO"},
+                {"Romaneio": "R2", "Transportadora": "ALFA", "Quantidade_KG": 5, "Status": "CRÍTICO"},
+            ]
+        )
+        summary = summarize_by_carrier(pending)
+        self.assertEqual(summary.iloc[0]["Transportadora"], "ALFA")
+        self.assertEqual(summary.iloc[1]["Transportadora"], "ZEBRA")
+
     def test_status_counts_are_derived_from_filtered_rows(self):
         view = pd.DataFrame(
             {"Status": ["CRÍTICO", "NORMAL", "CRÍTICO"]}

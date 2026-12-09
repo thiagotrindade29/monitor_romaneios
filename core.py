@@ -179,7 +179,11 @@ def _empty_identifier_links() -> pd.DataFrame:
 
 
 def summarize_by_carrier(pending: pd.DataFrame) -> pd.DataFrame:
-    """Build the dashboard/export carrier summary using the existing metrics."""
+    """Build the dashboard/export carrier summary using the existing metrics.
+
+    Tie-breaking: same number of Criticos → sort by Kg descending; if still tied,
+    sort by Transportadora alphabetically.
+    """
     return (
         pending.groupby("Transportadora")
         .agg(
@@ -188,7 +192,10 @@ def summarize_by_carrier(pending: pd.DataFrame) -> pd.DataFrame:
             Criticos=("Status", lambda values: (values == "CRÍTICO").sum()),
         )
         .reset_index()
-        .sort_values("Criticos", ascending=False)
+        .sort_values(
+            ["Criticos", "Kg", "Transportadora"],
+            ascending=[False, False, True],
+        )
     )
 
 
