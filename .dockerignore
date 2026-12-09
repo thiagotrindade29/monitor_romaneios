@@ -1,0 +1,15 @@
+# Only the app's Python modules and requirements are needed in the image.
+.git
+.gitignore
+.claude
+.venv
+.env
+.pytest_cache
+.vscode
+__pycache__
+*.py[cod]
+tests
+*.md
+Dockerfile
+docker-compose.yml
+.dockerignore

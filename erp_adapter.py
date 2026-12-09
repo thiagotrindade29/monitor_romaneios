@@ -147,6 +147,8 @@ class ERPAdaptation:
     diagnostics: ERPImportDiagnostics
     row_quality: pd.DataFrame
     unmonitored_records: pd.DataFrame = field(default_factory=pd.DataFrame)
+    searchable_pedido_mask: list[bool] = field(default_factory=list)
+    unsearchable_pedido_count: int = 0
 
 
 def _is_empty(value) -> bool:
@@ -300,6 +302,8 @@ def adapt_erp_export(
     unsafe_numeric_identifier_cells = 0
     unsafe_romaneio_cells = 0
     safe_romaneio_for_display = [False] * len(adapted)
+    searchable_pedido_mask = [False] * len(adapted)
+    unsearchable_pedido_count = 0
     for column in ("Romaneio", "Pedido"):
         normalized = adapted[column].map(_normalize_identifier)
         adapted[column] = normalized.map(lambda result: result[0])
@@ -318,6 +322,13 @@ def adapt_erp_export(
             safe_romaneio_for_display = [
                 bool(result[0]) and not result[2] for result in normalized.tolist()
             ]
+        else:
+            searchable_pedido_mask = [
+                bool(result[0]) and not result[2] for result in normalized.tolist()
+            ]
+            unsearchable_pedido_count = int(
+                normalized.map(lambda result: result[2]).sum()
+            )
 
     if has_expedicao:
         # Preserve the ERP source but never let it exclude a row from pending.
@@ -396,6 +407,11 @@ def adapt_erp_export(
                     if safe_romaneio_for_display[position]
                     else None
                 ),
+                "pedido": (
+                    adapted["Pedido"].iloc[position]
+                    if searchable_pedido_mask[position]
+                    else None
+                ),
                 "date_status": status,
                 "reason": status_reasons[status],
                 "financial_original": _safe_original_value(
@@ -410,6 +426,9 @@ def adapt_erp_export(
             ),
             "romaneio": pd.Series(
                 [record["romaneio"] for record in diagnostic_records], dtype="object"
+            ),
+            "pedido": pd.Series(
+                [record["pedido"] for record in diagnostic_records], dtype="object"
             ),
             "date_status": pd.Series(
                 [record["date_status"] for record in diagnostic_records], dtype="object"
@@ -428,4 +447,6 @@ def adapt_erp_export(
         diagnostics,
         row_quality.reset_index(drop=True),
         unmonitored_records,
+        searchable_pedido_mask,
+        unsearchable_pedido_count,
     )
