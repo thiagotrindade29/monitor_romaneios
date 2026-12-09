@@ -3,10 +3,14 @@ from datetime import date
 import pandas as pd
 import streamlit as st
 
+from reports import ReportSection, build_scenarios_report
 from services import (
-    generate_report,
+    SCENARIOS,
+    detect_profile,
     prepare_dashboard,
     process_workbook_with_diagnostics,
+    search_records,
+    with_thresholds,
 )
 
 
@@ -14,12 +18,40 @@ st.set_page_config(page_title="Monitor de Romaneios", page_icon="📦", layout="
 
 # Change this token when the cached ProcessedWorkbook contract changes. The
 # Streamlit cache hashes this function and its arguments, not service internals.
-PROCESSING_CACHE_VERSION = "erp-unmonitored-queue-v3"
+PROCESSING_CACHE_VERSION = "identifier-search-v4"
+
+SHORT_NAMES = {"separacao": "Separação", "confirmados": "Confirmados NF"}
+SCENARIO_QUESTIONS = {
+    "separacao": (
+        "Pedidos ainda em andamento, sem confirmação do romaneio. "
+        "Use para descobrir **por que estão parados**."
+    ),
+    "confirmados": (
+        "Romaneios confirmados, com NF emitida e prontos para embarque. "
+        "Use para descobrir **por que ainda não foram expedidos**."
+    ),
+}
+UPLOAD_LABELS = {
+    "separacao": "Arquivo da lista de separação (.xls ou .xlsx)",
+    "confirmados": "Arquivo dos confirmados com NF (.xls ou .xlsx)",
+}
+PROFILE_OPTIONS = {
+    "Detectar automaticamente": "auto",
+    "Formato canônico": "canonical",
+    "Exportação ERP": "erp",
+}
 
 
-@st.cache_data(show_spinner="Processando arquivo XLSX...")
+@st.cache_data(show_spinner="Processando arquivo...")
 def cached_process_file(file_bytes, reference_date, profile, cache_version):
     return process_workbook_with_diagnostics(file_bytes, reference_date, profile)
+
+
+def clear_identifier_search(key):
+    """Clear only search widgets/results, preserving dashboard filters."""
+    st.session_state[f"{key}_search_input"] = ""
+    st.session_state[f"{key}_search_submitted_query"] = None
+    st.session_state[f"{key}_search_submitted_type"] = None
 
 
 st.title("📦 Monitor de Romaneios")
@@ -28,27 +60,59 @@ st.caption("Acompanhamento operacional de romaneios pendentes e prazos logístic
 with st.sidebar:
     st.header("Configuração")
     ref_date = st.date_input("Data de referência", value=date.today())
-    profile_label = st.selectbox(
-        "Formato do arquivo",
-        options=["Formato canônico", "Exportação ERP"],
-    )
-    file_profile = "erp" if profile_label == "Exportação ERP" else "canonical"
-    st.caption(
-        "Dias corridos: mais de 2 = CRÍTICO; 2 = ATENÇÃO; até 1 = NORMAL."
-    )
+    profile_label = st.selectbox("Formato do arquivo", options=list(PROFILE_OPTIONS))
+    profile_choice = PROFILE_OPTIONS[profile_label]
+
+    thresholds = {}
+    for scenario_key, short_name in SHORT_NAMES.items():
+        st.subheader(f"Prazos · {short_name}")
+        attention_col, critical_col = st.columns(2)
+        attention_days = attention_col.number_input(
+            "ATENÇÃO a partir de (dias)",
+            min_value=0,
+            value=2,
+            step=1,
+            key=f"{scenario_key}_attention_days",
+        )
+        critical_days = critical_col.number_input(
+            "CRÍTICO a partir de (dias)",
+            min_value=1,
+            value=3,
+            step=1,
+            key=f"{scenario_key}_critical_days",
+        )
+        if critical_days <= attention_days:
+            st.warning("CRÍTICO deve ser maior que ATENÇÃO; usando ATENÇÃO + 1.")
+            critical_days = attention_days + 1
+        thresholds[scenario_key] = (int(attention_days), int(critical_days))
+        st.caption(
+            f"Dias desde o faturamento: menos de {attention_days} NORMAL · "
+            f"{attention_days} a {critical_days - 1} ATENÇÃO · "
+            f"{critical_days} ou mais CRÍTICO."
+        )
+
     st.caption("No perfil canônico, o campo Expedido preenchido é considerado expedido.")
-    if file_profile == "erp":
+    if profile_choice == "erp":
         st.caption(
             "Perfil ERP: Financeiro inicia o monitoramento. Expedicao ainda não "
             "tem equivalência operacional validada e não será usado para excluir romaneios. "
             "Datas textuais com barras seguem DD/MM/AAAA."
         )
 
-file = st.file_uploader("Carregue o arquivo XLSX", type=["xlsx"])
-if file:
+
+def render_monitor(file, key, attention_from, critical_from):
+    """Render one scenario's dashboard and return its section for the export."""
     try:
-        processed = cached_process_file(
-            file.getvalue(), ref_date, file_profile, PROCESSING_CACHE_VERSION
+        file_bytes = file.getvalue()
+        file_profile = (
+            detect_profile(file_bytes) if profile_choice == "auto" else profile_choice
+        )
+        processed = with_thresholds(
+            cached_process_file(
+                file_bytes, ref_date, file_profile, PROCESSING_CACHE_VERSION
+            ),
+            attention_from,
+            critical_from,
         )
         pending, raw = processed.pending, processed.raw
         diagnostics = processed.diagnostics
@@ -102,7 +166,7 @@ if file:
                         "Processamento interrompido para proteger os identificadores dos "
                         "romaneios. " + diagnostics.blocked_reason
                     )
-                    st.stop()
+                    return None
 
         # getattr also tolerates a cached result created before this optional
         # diagnostic field existed; the version token invalidates normal cache use.
@@ -133,6 +197,7 @@ if file:
                 columns={
                     "source_row": "Linha de origem",
                     "romaneio": "Romaneio",
+                    "pedido": "Pedido",
                     "date_status": "Status do Financeiro",
                     "reason": "Motivo",
                     "financial_original": "Financeiro original",
@@ -176,18 +241,21 @@ if file:
                 ["CRÍTICO", "ATENÇÃO", "NORMAL"],
                 default=[],
                 help="Selecione uma ou mais classificações. Sem seleção, considera todas.",
+                key=f"{key}_status",
             )
         with filter_cols[1]:
             filt_trans = st.multiselect(
                 "Transportadora",
                 sorted(pending["Transportadora"].dropna().unique().tolist()),
                 help="Sem seleção, considera todas as transportadoras.",
+                key=f"{key}_carriers",
             )
         with filter_cols[2]:
             filt_client = st.multiselect(
                 "Cliente",
                 sorted(pending["Cliente"].dropna().unique().tolist()),
                 help="Sem seleção, considera todos os clientes.",
+                key=f"{key}_clients",
             )
 
         period_start = period_end = min_release = max_release = None
@@ -207,6 +275,7 @@ if file:
                     min_value=min_release,
                     max_value=max_release,
                     help="As datas inicial e final são incluídas no filtro.",
+                    key=f"{key}_period",
                 )
             if isinstance(period, tuple):
                 if len(period) == 2:
@@ -262,6 +331,135 @@ if file:
         else:
             st.caption("Sem filtros restritivos; exibindo todos os romaneios pendentes.")
         st.caption(f"Exibindo {len(view)} de {len(pending)} romaneio(s) pendente(s).")
+
+        st.subheader("Busca direta")
+        st.caption(
+            "Busca exata nos romaneios pendentes e, no perfil ERP, nos registros "
+            "diagnósticos de Financeiro. Não inclui romaneios expedidos do Canonical "
+            "nem outras linhas fora dessas populações."
+        )
+        search_cols = st.columns([1, 2, 1, 1])
+        with search_cols[0]:
+            search_type = st.radio(
+                "Buscar por",
+                options=["Romaneio", "Pedido"],
+                horizontal=True,
+                key=f"{key}_search_type",
+            )
+        with search_cols[1]:
+            search_input = st.text_input(
+                "Identificador exato",
+                key=f"{key}_search_input",
+                help="A busca remove apenas espaços externos e diferencia maiúsculas de minúsculas.",
+            )
+        with search_cols[2]:
+            search_clicked = st.button("Buscar", key=f"{key}_search_button")
+        with search_cols[3]:
+            st.button(
+                "Limpar",
+                key=f"{key}_search_clear_button",
+                on_click=clear_identifier_search,
+                args=(key,),
+            )
+        if f"{key}_search_submitted_query" not in st.session_state:
+            st.session_state[f"{key}_search_submitted_query"] = None
+            st.session_state[f"{key}_search_submitted_type"] = None
+        if search_clicked:
+            st.session_state[f"{key}_search_submitted_query"] = search_input.strip()
+            st.session_state[f"{key}_search_submitted_type"] = search_type
+
+        submitted_query = st.session_state[f"{key}_search_submitted_query"]
+        submitted_type = st.session_state[f"{key}_search_submitted_type"]
+        if submitted_query is not None:
+            if not submitted_query:
+                st.info("Digite um identificador para iniciar a busca.")
+            else:
+                search_result = search_records(
+                    processed,
+                    submitted_type,
+                    submitted_query,
+                    filtered_pending=view,
+                )
+                if submitted_type == "Pedido" and search_result.unsearchable_pedido_count:
+                    st.warning(
+                        "A busca por Pedido pode estar incompleta: "
+                        f"{search_result.unsearchable_pedido_count} pedido(s) ERP não "
+                        "são pesquisáveis com segurança e foram omitidos das correspondências."
+                    )
+
+                has_matches = False
+                if not search_result.operational.empty:
+                    has_matches = True
+                    st.markdown("**Resultados operacionais**")
+                    outside_filter_count = int(
+                        search_result.operational["Fora dos filtros ativos"].sum()
+                    )
+                    if outside_filter_count:
+                        st.caption(
+                            f"{outside_filter_count} resultado(s) operacional(is) "
+                            "estão fora dos filtros ativos."
+                        )
+                    result_columns = [
+                        "Romaneio", "Cliente", "Transportadora", "Quantidade_KG",
+                        "Valor", "Liberacao", "Dias", "Status", "Pedidos",
+                    ]
+                    if "Pedido localizado" in search_result.operational.columns:
+                        result_columns.append("Pedido localizado")
+                    result_columns.append("Fora dos filtros ativos")
+                    operational_view = search_result.operational[result_columns].rename(
+                        columns={
+                            "Quantidade_KG": "Quantidade (kg)",
+                            "Valor": "Valor (R$)",
+                            "Liberacao": "Data de liberação",
+                            "Dias": "Dias decorridos",
+                            "Status": "Criticidade",
+                            "Pedidos": "Pedidos relacionados",
+                        }
+                    )
+                    st.dataframe(
+                        operational_view,
+                        width="stretch",
+                        hide_index=True,
+                        column_config={
+                            "Quantidade (kg)": st.column_config.NumberColumn(format="%.2f"),
+                            "Valor (R$)": st.column_config.NumberColumn(format="R$ %.2f"),
+                            "Dias decorridos": st.column_config.NumberColumn(format="%d"),
+                        },
+                    )
+
+                if not search_result.diagnostics.empty:
+                    has_matches = True
+                    st.markdown("**Resultados diagnósticos ERP — fora do monitoramento**")
+                    diagnostic_results = search_result.diagnostics.rename(
+                        columns={
+                            "source_row": "Linha de origem",
+                            "romaneio": "Romaneio",
+                            "pedido": "Pedido",
+                            "date_status": "Status do Financeiro",
+                            "reason": "Motivo",
+                            "financial_original": "Financeiro original",
+                        }
+                    ).copy()
+                    diagnostic_results["Status do Financeiro"] = diagnostic_results[
+                        "Status do Financeiro"
+                    ].map(
+                        {
+                            "missing": "Financeiro ausente",
+                            "invalid": "Financeiro inválido",
+                            "ambiguous": "Financeiro ambíguo",
+                        }
+                    )
+                    st.dataframe(
+                        diagnostic_results,
+                        width="stretch",
+                        hide_index=True,
+                    )
+
+                if not has_matches:
+                    st.info(
+                        f"Nenhuma correspondência confiável para {submitted_type} "
+                        f"'{submitted_query}'."
+                    )
 
         if dashboard.diagnostics is not None:
             scoped = dashboard.diagnostics
@@ -427,24 +625,55 @@ if file:
         if view.empty:
             st.info("Nenhum registro corresponde aos filtros selecionados.")
 
-        report = generate_report(
-            pending, view, diagnostics=dashboard.diagnostics
-        )
-        st.subheader("Exportação")
-        st.download_button(
-            "⬇️ Exportar Excel — visão filtrada e todos os pendentes",
-            data=report,
-            file_name=f"relatorio_romaneios_{ref_date:%Y%m%d}.xlsx",
-            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-        )
-        st.caption(
-            "O arquivo inclui a tabela e o resumo da visão filtrada, a visão completa "
-            "dos pendentes e os diagnósticos ERP quando aplicável."
+        return ReportSection(
+            title=SCENARIOS[key],
+            short_name=SHORT_NAMES[key],
+            all_pending=pending,
+            filtered_pending=view,
+            diagnostic_rows=(
+                dashboard.diagnostics.report_rows()
+                if dashboard.diagnostics is not None
+                else None
+            ),
         )
     except Exception as error:
         st.error(f"Erro ao processar o arquivo: {error}")
+        return None
+
+sections = []
+tabs = st.tabs([SCENARIOS[key] for key in SHORT_NAMES])
+for tab, key in zip(tabs, SHORT_NAMES):
+    with tab:
+        st.caption(SCENARIO_QUESTIONS[key])
+        uploaded = st.file_uploader(
+            UPLOAD_LABELS[key],
+            type=["xls", "xlsx"],
+            key=f"{key}_file",
+        )
+        if uploaded:
+            attention_from, critical_from = thresholds[key]
+            section = render_monitor(uploaded, key, attention_from, critical_from)
+            if section is not None:
+                sections.append(section)
+        else:
+            st.info("Faça upload do arquivo baixado do ERP para começar.")
+
+st.divider()
+st.subheader("Exportação")
+if sections:
+    st.download_button(
+        "⬇️ Exportar Excel — " + " + ".join(s.short_name for s in sections),
+        data=build_scenarios_report(sections),
+        file_name=f"relatorio_romaneios_{ref_date:%Y%m%d}.xlsx",
+        mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    )
+    st.caption(
+        "Um arquivo só: resumo geral e, para cada cenário carregado, a visão "
+        "filtrada, todos os pendentes, o resumo por transportadora e os "
+        "diagnósticos ERP quando houver."
+    )
 else:
-    st.info("Faça upload do arquivo XLSX para começar.")
+    st.caption("Carregue ao menos um arquivo para exportar a planilha.")
 
 st.caption(
     "Protótipo: confira os critérios de pendência e a coluna de data antes de usar "

@@ -136,6 +136,7 @@ class ERPAdapterTests(unittest.TestCase):
         self.assertEqual(
             queue["romaneio"].tolist(), ["R-MISSING", "R-INVALID", "R-AMBIG"]
         )
+        self.assertEqual(queue["pedido"].tolist(), ["P1", "P2", "P3"])
         self.assertEqual(
             queue["date_status"].tolist(), ["missing", "invalid", "ambiguous"]
         )
@@ -148,6 +149,28 @@ class ERPAdapterTests(unittest.TestCase):
         self.assertEqual(result.diagnostics.ambiguous_monitoring_dates, 1)
         self.assertEqual(len(result.data), 4)
         self.assertEqual(result.data[MONITORING_DATE_COLUMN].isna().sum(), 3)
+
+    def test_searchable_pedido_mask_omits_unsafe_values_without_blocking_romaneio(self):
+        source = self.make_source().copy()
+        source["Pedido"] = ["0007", 1234567890123456]
+
+        result = adapt_erp_export(source)
+
+        self.assertIsNotNone(result.data)
+        self.assertEqual(result.searchable_pedido_mask, [True, False])
+        self.assertEqual(result.unsearchable_pedido_count, 1)
+        self.assertEqual(result.data["Pedido"].tolist(), ["0007", "1234567890123456"])
+
+    def test_diagnostic_queue_includes_only_safe_pedido_identifiers(self):
+        source = self.make_source().copy()
+        source["Financeiro"] = [None, "data inválida sintética"]
+        source["Pedido"] = ["P-SAFE", 1234567890123456]
+
+        result = adapt_erp_export(source, source_row_numbers=[2, 3])
+
+        self.assertEqual(result.unmonitored_records["pedido"].tolist(), ["P-SAFE", None])
+        self.assertEqual(result.unsearchable_pedido_count, 1)
+        self.assertIsNotNone(result.data)
 
     def test_unmonitored_queue_never_displays_unsafe_identifier(self):
         source = self.make_source().iloc[:1].copy()

@@ -10,6 +10,7 @@ from core import (
     count_by_status,
     process_file,
     process_dataframe,
+    process_dataframe_with_relations,
     summarize_by_carrier,
     truthy_status,
 )
@@ -65,6 +66,94 @@ class CoreTests(unittest.TestCase):
         )
 
         self.assertEqual(pending["Romaneio"].tolist(), ["R-P"])
+
+    def test_identifier_relations_follow_pending_rows_and_deduplicate_pairs(self):
+        raw = pd.DataFrame(
+            [
+                ["R-A", "A", "T1", "2025-01-07", "", 1, 10, "P-1"],
+                ["R-A", "A", "T1", "2025-01-08", "", 2, 20, "P-1"],
+                ["R-A", "A", "T1", "2025-01-08", "", 3, 30, "P-2"],
+                ["R-B", "B", "T1", "2025-01-09", "", 4, 40, "P-1"],
+                ["R-SHIPPED", "C", "T1", "2025-01-07", "OK", 5, 50, "P-3"],
+                ["R-INVALID-DATE", "D", "T1", None, "", 6, 60, "P-4"],
+            ],
+            columns=[
+                "Romaneio", "Cliente", "Transportadora", "Faturamento", "Expedido",
+                "Qtde [KG]", "Valor [R$]", "Pedido",
+            ],
+        )
+
+        pending, returned_raw, links = process_dataframe_with_relations(
+            raw, date(2025, 1, 10)
+        )
+
+        self.assertEqual(set(pending["Romaneio"]), {"R-A", "R-B"})
+        self.assertEqual(
+            list(links.itertuples(index=False, name=None)),
+            [
+                ("R-A", "P-1", True),
+                ("R-A", "P-2", True),
+                ("R-B", "P-1", True),
+            ],
+        )
+        pd.testing.assert_frame_equal(returned_raw, raw)
+
+    def test_identifier_relations_preserve_existing_text_and_numeric_rendering(self):
+        raw = pd.DataFrame(
+            [
+                ["R1", "A", "T1", "2025-01-08", "", 1, 10, "0012"],
+                ["R1", "A", "T1", "2025-01-08", "", 1, 10, 12],
+                ["R1", "A", "T1", "2025-01-08", "", 1, 10, 12.0],
+                ["R1", "A", "T1", "2025-01-08", "", 1, 10, "12"],
+            ],
+            columns=[
+                "Romaneio", "Cliente", "Transportadora", "Faturamento", "Expedido",
+                "Qtde [KG]", "Valor [R$]", "Pedido",
+            ],
+        )
+
+        _, _, links = process_dataframe_with_relations(raw, date(2025, 1, 10))
+
+        self.assertEqual(links["Pedido"].tolist(), ["0012", "12", "12.0"])
+
+    def test_identifier_relation_deduplicates_pair_and_preserves_searchable_source(self):
+        raw = pd.DataFrame(
+            [
+                ["R1", "A", "T1", "2025-01-08", "", 1, 10, "P1"],
+                ["R1", "A", "T1", "2025-01-08", "", 1, 10, "P1"],
+            ],
+            columns=[
+                "Romaneio", "Cliente", "Transportadora", "Faturamento", "Expedido",
+                "Qtde [KG]", "Valor [R$]", "Pedido",
+            ],
+        )
+
+        _, _, links = process_dataframe_with_relations(
+            raw,
+            date(2025, 1, 10),
+            searchable_order_mask=[False, True],
+        )
+
+        self.assertEqual(
+            links.to_dict("records"),
+            [{"Romaneio": "R1", "Pedido": "P1", "PedidoPesquisavel": True}],
+        )
+
+    def test_extended_processing_preserves_public_dataframe_contract(self):
+        raw = pd.DataFrame(
+            [["R1", "A", "T1", "2025-01-08", "", 1, 10, "P1"]],
+            columns=[
+                "Romaneio", "Cliente", "Transportadora", "Faturamento", "Expedido",
+                "Qtde [KG]", "Valor [R$]", "Pedido",
+            ],
+        )
+
+        public_result = process_dataframe(raw, date(2025, 1, 10))
+        extended_result = process_dataframe_with_relations(raw, date(2025, 1, 10))
+
+        self.assertEqual(len(public_result), 2)
+        pd.testing.assert_frame_equal(public_result[0], extended_result[0])
+        pd.testing.assert_frame_equal(public_result[1], extended_result[1])
 
     def test_no_valid_reference_dates_returns_empty_pending_contract(self):
         raw = pd.DataFrame(
@@ -171,6 +260,26 @@ class CoreTests(unittest.TestCase):
                 pd.read_excel(report, sheet_name="Pendentes filtrados")["Romaneio"].tolist(),
                 ["R1"],
             )
+
+
+
+class ThresholdTests(unittest.TestCase):
+    def test_default_thresholds_match_original_rule(self):
+        from core import classify_days
+        self.assertEqual([classify_days(d) for d in (0, 1, 2, 3, 40)],
+                         ["NORMAL", "NORMAL", "ATENÇÃO", "CRÍTICO", "CRÍTICO"])
+
+    def test_apply_thresholds_reclassifies_copy(self):
+        from core import apply_thresholds
+        pending = pd.DataFrame({"Dias": [1, 5, 9], "Status": ["NORMAL", "CRÍTICO", "CRÍTICO"]})
+        result = apply_thresholds(pending, attention_from=5, critical_from=8)
+        self.assertEqual(result["Status"].tolist(), ["NORMAL", "ATENÇÃO", "CRÍTICO"])
+        self.assertEqual(pending["Status"].tolist(), ["NORMAL", "CRÍTICO", "CRÍTICO"])
+
+    def test_apply_thresholds_rejects_inverted_limits(self):
+        from core import apply_thresholds
+        with self.assertRaises(ValueError):
+            apply_thresholds(pd.DataFrame({"Dias": [1]}), attention_from=5, critical_from=5)
 
 
 if __name__ == "__main__":
