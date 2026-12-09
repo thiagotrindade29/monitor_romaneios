@@ -1,10 +1,13 @@
 import unittest
+from datetime import datetime
 from io import BytesIO
+from pathlib import Path
 
 import pandas as pd
 
 from data_loader import (
     REQUIRED,
+    ensure_xlsx_bytes,
     load_xlsx,
     read_xlsx_preserving_headers,
     read_xlsx_preserving_headers_with_row_numbers,
@@ -84,6 +87,41 @@ class DataLoaderTests(unittest.TestCase):
         self.assertEqual(source_rows, [2, 4])
         self.assertEqual(raw["Romaneio"].tolist(), ["R1", "R2"])
         pd.testing.assert_frame_equal(raw, legacy_raw)
+
+
+
+class LegacyXlsConversionTests(unittest.TestCase):
+    fixture = Path(__file__).resolve().parent / "fixtures" / "erp_sintetico.xls"
+
+    def test_xlsx_bytes_pass_through_unchanged(self):
+        output = BytesIO()
+        pd.DataFrame({"A": [1]}).to_excel(output, index=False)
+        content = output.getvalue()
+        self.assertIs(ensure_xlsx_bytes(content), content)
+
+    def test_xls_keeps_headers_dates_numbers_and_zero_masked_ids(self):
+        converted = ensure_xlsx_bytes(self.fixture.read_bytes())
+        self.assertTrue(converted.startswith(b"PK"))
+
+        raw = read_xlsx_preserving_headers(converted)
+
+        self.assertEqual(raw.columns.tolist(), [
+            "Romaneio", "Cliente", "Transportadora", "Financeiro",
+            "Expedicao", "Qtde [KG]", "Valor [R$]", "Pedido",
+        ])
+        self.assertEqual(raw["Romaneio"].tolist(), ["000123", "000124"])
+        self.assertEqual(raw.loc[0, "Financeiro"], datetime(2025, 1, 6, 8, 0))
+        self.assertEqual(raw.loc[0, "Qtde [KG]"], 150.5)
+        self.assertEqual(raw.loc[1, "Valor [R$]"], 500)
+
+    def test_html_disguised_as_xls_is_rejected_with_guidance(self):
+        html = b"<html><body><table><tr><td>Romaneio</td></tr></table></body></html>"
+        with self.assertRaisesRegex(ValueError, "HTML"):
+            ensure_xlsx_bytes(html)
+
+    def test_unknown_format_is_rejected(self):
+        with self.assertRaisesRegex(ValueError, "não reconhecido"):
+            ensure_xlsx_bytes(b"Romaneio;Cliente;1;A")
 
 
 if __name__ == "__main__":

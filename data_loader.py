@@ -10,6 +10,71 @@ import pandas as pd
 
 REQUIRED = ["Romaneio", "Cliente", "Transportadora", "Faturamento", "Expedido"]
 
+_XLSX_MAGIC = b"PK\x03\x04"
+_XLS_MAGIC = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"
+
+
+def ensure_xlsx_bytes(file_bytes: bytes) -> bytes:
+    """Return XLSX bytes, converting a legacy Excel 97-2003 (.xls) workbook.
+
+    The conversion copies values and number formats cell by cell, so the XLSX
+    readers keep their behavior (dates stay dates, zero-mask identifiers keep
+    their leading zeroes). Other formats are rejected with a clear message.
+    """
+    if file_bytes.startswith(_XLSX_MAGIC):
+        return file_bytes
+    if file_bytes.startswith(_XLS_MAGIC):
+        return _convert_xls_to_xlsx(file_bytes)
+    head = file_bytes[:2048].lstrip(b"\xef\xbb\xbf \t\r\n").lower()
+    if head.startswith((b"<", b"<!doctype")) or b"<table" in head or b"<html" in head:
+        raise ValueError(
+            "O arquivo tem extensão de Excel, mas é uma página HTML exportada pelo "
+            "sistema. Abra-o no Excel e salve como .xlsx, ou envie um exemplo para "
+            "que esse formato seja suportado."
+        )
+    raise ValueError("Formato de arquivo não reconhecido. Envie um arquivo .xls ou .xlsx.")
+
+
+def _convert_xls_to_xlsx(file_bytes: bytes) -> bytes:
+    import xlrd
+    from openpyxl import Workbook
+
+    try:
+        book = xlrd.open_workbook(file_contents=file_bytes, formatting_info=True)
+    except xlrd.XLRDError as error:
+        raise ValueError(f"Não foi possível ler o arquivo .xls: {error}") from error
+
+    target = Workbook()
+    target.remove(target.active)
+    for sheet in book.sheets():
+        out = target.create_sheet(title=sheet.name[:31] or "Planilha")
+        for row_index in range(sheet.nrows):
+            for col_index in range(sheet.ncols):
+                cell = sheet.cell(row_index, col_index)
+                if cell.ctype in (xlrd.XL_CELL_EMPTY, xlrd.XL_CELL_BLANK, xlrd.XL_CELL_ERROR):
+                    continue
+                value = cell.value
+                number_format = None
+                if cell.ctype == xlrd.XL_CELL_DATE:
+                    value = xlrd.xldate.xldate_as_datetime(value, book.datemode)
+                elif cell.ctype == xlrd.XL_CELL_BOOLEAN:
+                    value = bool(value)
+                elif cell.ctype == xlrd.XL_CELL_NUMBER:
+                    if float(value).is_integer():
+                        value = int(value)
+                    xf = book.xf_list[cell.xf_index]
+                    fmt = book.format_map.get(xf.format_key)
+                    if fmt is not None and fmt.format_str not in ("", "General"):
+                        number_format = fmt.format_str
+                target_cell = out.cell(row=row_index + 1, column=col_index + 1, value=value)
+                if number_format:
+                    target_cell.number_format = number_format
+    if not target.worksheets:
+        target.create_sheet()
+    output = BytesIO()
+    target.save(output)
+    return output.getvalue()
+
 
 def read_xlsx_unvalidated(file_bytes: bytes) -> pd.DataFrame:
     """Read XLSX bytes without imposing the canonical profile's column contract.

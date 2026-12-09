@@ -12,6 +12,10 @@ from services import ProcessedWorkbook
 
 
 XLSX_MIME = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+XLS_MIME = "application/vnd.ms-excel"
+FIXTURES = Path(__file__).resolve().parent / "fixtures"
+# Streamlit's 3 s default is too tight on a busy Windows machine.
+APP_TIMEOUT_SECONDS = 30
 
 
 class AppIntegrationTests(unittest.TestCase):
@@ -23,7 +27,79 @@ class AppIntegrationTests(unittest.TestCase):
 
     def app(self):
         app_path = Path(__file__).resolve().parents[1] / "app.py"
-        return AppTest.from_file(str(app_path)).run()
+        return AppTest.from_file(str(app_path), default_timeout=APP_TIMEOUT_SECONDS).run()
+
+    def separation_list(self, rows):
+        return self.make_xlsx(
+            pd.DataFrame(
+                rows,
+                columns=[
+                    "Responsável", "Pedido", "Romaneio", "Nota fiscal", "Cliente",
+                    "Transportadora", "Qtde [KG]", "Valor [R$]", "Faturamento",
+                    "Expedido", "Emissão CTE", "Entrega no Cliente",
+                ],
+            )
+        )
+
+    def test_auto_detects_erp_profile_and_accepts_legacy_xls(self):
+        content = (FIXTURES / "erp_sintetico.xls").read_bytes()
+        app = self.app()
+        app.date_input[0].set_value(date(2025, 1, 10))
+        app.file_uploader[0].set_value(("erp-sintetico.xls", content, XLS_MIME))
+        app.run()
+
+        self.assertFalse(app.exception)
+        self.assertEqual(app.selectbox[0].value, "Detectar automaticamente")
+        self.assertEqual(app.metric[0].value, "2")
+        self.assertEqual(app.metric[1].value, "1")
+        self.assertEqual(len(app.get("download_button")), 1)
+
+    def test_two_scenarios_have_separate_tabs_and_one_export(self):
+        separacao = self.separation_list([
+            ["U1", 10, 501, "1/2", "A", "T1", 5, 20, "2025-01-09 10:00", "", "", ""],
+            ["U1", 11, 502, "2/2", "B", "T1", 3, 10, "2025-01-01 10:00", "", "", ""],
+            ["Total geral", None, None, None, None, None, 8, 30, None, None, None, None],
+        ])
+        confirmados = self.separation_list([
+            ["U2", 20, 601, "3/2", "C", "T2", 7, 40, "2025-01-08 09:00", "", "", ""],
+        ])
+        app = self.app()
+        app.date_input[0].set_value(date(2025, 1, 10))
+        app.file_uploader(key="separacao_file").set_value(("sep.xlsx", separacao, XLSX_MIME))
+        app.file_uploader(key="confirmados_file").set_value(("nfe.xlsx", confirmados, XLSX_MIME))
+        app.run()
+
+        self.assertFalse(app.exception)
+        self.assertEqual([tab.label for tab in app.tabs], [
+            "Separação — não confirmados",
+            "Confirmados com NF — aguardando expedição",
+        ])
+        separacao_metrics = [m.value for m in app.tabs[0].metric]
+        confirmados_metrics = [m.value for m in app.tabs[1].metric]
+        self.assertEqual(separacao_metrics, ["2", "1", "0", "1"])
+        self.assertEqual(confirmados_metrics, ["1", "0", "1", "0"])
+
+        buttons = app.get("download_button")
+        self.assertEqual(len(buttons), 1)
+        self.assertIn("Separação + Confirmados NF", buttons[0].label)
+
+    def test_scenario_thresholds_reclassify_only_that_scenario(self):
+        separacao = self.separation_list([
+            ["U1", 10, 501, "1/2", "A", "T1", 5, 20, "2025-01-01 10:00", "", "", ""],
+        ])
+        app = self.app()
+        app.date_input[0].set_value(date(2025, 1, 10))
+        app.file_uploader(key="separacao_file").set_value(("sep.xlsx", separacao, XLSX_MIME))
+        app.run()
+        self.assertEqual(app.tabs[0].metric[1].value, "1")  # 9 dias: CRÍTICO
+
+        app.number_input(key="separacao_attention_days").set_value(7)
+        app.number_input(key="separacao_critical_days").set_value(15)
+        app.run()
+
+        self.assertFalse(app.exception)
+        self.assertEqual(app.tabs[0].metric[1].value, "0")
+        self.assertEqual(app.tabs[0].metric[2].value, "1")  # 9 dias: ATENÇÃO
 
     def test_canonical_profile_filters_can_empty_and_restore_view(self):
         content = self.make_xlsx(
@@ -41,6 +117,7 @@ class AppIntegrationTests(unittest.TestCase):
         )
         app = self.app()
         app.date_input[0].set_value(date(2025, 1, 10))
+        app.selectbox[0].select("Formato canônico")
         app.file_uploader[0].set_value(("canônico.xlsx", content, XLSX_MIME))
         app.run()
         self.assertFalse(app.exception)
@@ -76,7 +153,7 @@ class AppIntegrationTests(unittest.TestCase):
         self.assertTrue(
             any("Sem filtros restritivos" in item.value for item in app.caption)
         )
-        self.assertIn("visão filtrada e todos os pendentes", app.get("download_button")[0].label)
+        self.assertIn("Exportar Excel — Separação", app.get("download_button")[0].label)
 
     def test_erp_profile_displays_quality_warnings_and_keeps_expedicao_pending(self):
         content = self.make_xlsx(
@@ -140,6 +217,101 @@ class AppIntegrationTests(unittest.TestCase):
         self.assertIn("Financeiro inválido: 1", captions)
         self.assertIn("Financeiro ambíguo: 1", captions)
 
+    def test_canonical_search_is_independent_of_filters_and_clear_preserves_them(self):
+        content = self.make_xlsx(
+            pd.DataFrame(
+                [
+                    ["R1", "A", "T1", "2025-01-08", "", 5, 20, "P-1"],
+                    ["R2", "B", "T2", "2025-01-07", "", 3, 10, "P-2"],
+                ],
+                columns=[
+                    "Romaneio", "Cliente", "Transportadora", "Faturamento",
+                    "Expedido", "Qtde [KG]", "Valor [R$]", "Pedido",
+                ],
+            )
+        )
+        app = self.app()
+        app.date_input[0].set_value(date(2025, 1, 10))
+        app.selectbox[0].select("Formato canônico")
+        app.file_uploader[0].set_value(("busca-canonica.xlsx", content, XLSX_MIME))
+        app.run()
+        app.multiselect[1].set_value(["T1"])
+        app.run()
+        self.assertEqual(app.metric[0].value, "1")
+
+        app.radio[0].set_value("Pedido")
+        app.text_input[0].set_value(" P-2 ")
+        next(button for button in app.button if button.label == "Buscar").click()
+        app.run()
+
+        self.assertFalse(app.exception)
+        self.assertEqual(app.metric[0].value, "1")
+        self.assertEqual(app.multiselect[1].value, ["T1"])
+        self.assertTrue(any("Resultados operacionais" in item.value for item in app.markdown))
+        self.assertTrue(
+            any("estão fora dos filtros ativos" in item.value for item in app.caption)
+        )
+
+        next(button for button in app.button if button.label == "Limpar").click()
+        app.run()
+
+        self.assertFalse(app.exception)
+        self.assertEqual(app.text_input[0].value, "")
+        self.assertEqual(app.metric[0].value, "1")
+        self.assertEqual(app.multiselect[1].value, ["T1"])
+        self.assertFalse(any("Resultados operacionais" in item.value for item in app.markdown))
+        self.assertTrue(any("Transportadora: T1" in item.value for item in app.caption))
+
+    def test_erp_search_separates_diagnostics_and_warns_for_unsafe_pedidos(self):
+        content = self.make_xlsx(
+            pd.DataFrame(
+                [
+                    ["R-OP", "A", "T1", "2025-01-07", "", 1, 10, "P-OP"],
+                    ["R-DIAG", "B", "T2", None, "", 2, 20, "P-DIAG"],
+                    ["R-UNSAFE-P", "C", "T3", "2025-01-08", "", 3, 30, 1234567890123456],
+                ],
+                columns=[
+                    "Romaneio", "Cliente", "Transportadora", "Financeiro",
+                    "Expedicao", "Qtde [KG]", "Valor [R$]", "Pedido",
+                ],
+            )
+        )
+        app = self.app()
+        app.date_input[0].set_value(date(2025, 1, 10))
+        app.selectbox[0].select("Exportação ERP")
+        app.file_uploader[0].set_value(("busca-erp-sintetica.xlsx", content, XLSX_MIME))
+        app.run()
+        self.assertFalse(app.exception)
+        self.assertEqual(app.metric[0].value, "2")
+
+        app.radio[0].set_value("Pedido")
+        app.text_input[0].set_value("P-DIAG")
+        next(button for button in app.button if button.label == "Buscar").click()
+        app.run()
+
+        self.assertFalse(app.exception)
+        self.assertTrue(
+            any(
+                "Resultados diagnósticos ERP — fora do monitoramento" in item.value
+                for item in app.markdown
+            )
+        )
+        self.assertFalse(any("Resultados operacionais" in item.value for item in app.markdown))
+        self.assertEqual(app.metric[0].value, "2")
+
+        app.text_input[0].set_value("1234567890123456")
+        next(button for button in app.button if button.label == "Buscar").click()
+        app.run()
+
+        self.assertFalse(app.exception)
+        warning_text = " ".join(item.value for item in app.warning)
+        self.assertIn("busca por Pedido pode estar incompleta", warning_text)
+        self.assertIn("1 pedido(s) ERP não são pesquisáveis", warning_text)
+        self.assertTrue(
+            any("Nenhuma correspondência confiável" in item.value for item in app.info)
+        )
+        self.assertEqual(app.metric[0].value, "2")
+
     def test_erp_empty_time_view_still_exposes_diagnostics_and_report(self):
         content = self.make_xlsx(
             pd.DataFrame(
@@ -173,6 +345,7 @@ class AppIntegrationTests(unittest.TestCase):
         )
         app = self.app()
         app.date_input[0].set_value(date(2025, 1, 10))
+        app.selectbox[0].select("Formato canônico")
         app.file_uploader[0].set_value(("multi-perfil.xlsx", content, XLSX_MIME))
         app.run()
         self.assertFalse(app.exception)
@@ -264,7 +437,7 @@ class AppIntegrationTests(unittest.TestCase):
         with patch(
             "services.process_workbook_with_diagnostics", return_value=cached_result
         ):
-            app = AppTest.from_file(str(app_path)).run()
+            app = AppTest.from_file(str(app_path), default_timeout=APP_TIMEOUT_SECONDS).run()
             app.date_input[0].set_value(date(2026, 11, 27))
             app.selectbox[0].select("Exportação ERP")
             app.file_uploader[0].set_value(("cache-antigo-sintetico.xlsx", b"test", XLSX_MIME))

@@ -6,6 +6,36 @@ import pandas as pd
 
 from data_loader import REQUIRED, load_xlsx
 
+DEFAULT_ATTENTION_FROM_DAYS = 2
+DEFAULT_CRITICAL_FROM_DAYS = 3
+
+
+def classify_days(
+    days,
+    attention_from: int = DEFAULT_ATTENTION_FROM_DAYS,
+    critical_from: int = DEFAULT_CRITICAL_FROM_DAYS,
+) -> str:
+    """Classify elapsed days: CRÍTICO from ``critical_from``, ATENÇÃO from ``attention_from``."""
+    if days >= critical_from:
+        return "CRÍTICO"
+    if days >= attention_from:
+        return "ATENÇÃO"
+    return "NORMAL"
+
+
+def apply_thresholds(
+    pending: pd.DataFrame, attention_from: int, critical_from: int
+) -> pd.DataFrame:
+    """Return a copy of ``pending`` reclassified with the given day thresholds."""
+    if critical_from <= attention_from:
+        raise ValueError("O prazo de CRÍTICO deve ser maior que o de ATENÇÃO.")
+    result = pending.copy()
+    result["Status"] = result["Dias"].map(
+        lambda days: classify_days(days, attention_from, critical_from)
+    ).astype("object")
+    return result
+
+
 def clean_text(value):
     """Normalize a spreadsheet value to trimmed text, using empty for nulls."""
     if pd.isna(value):
@@ -29,13 +59,47 @@ def process_file(file_bytes: bytes, reference_date: date | pd.Timestamp):
     return process_dataframe(load_xlsx(file_bytes), reference_date)
 
 
+def process_file_with_relations(
+    file_bytes: bytes, reference_date: date | pd.Timestamp
+):
+    """Internal extended path returning pending rows and their identifier links."""
+    return process_dataframe_with_relations(load_xlsx(file_bytes), reference_date)
+
+
 def process_dataframe(
     raw: pd.DataFrame,
     reference_date: date | pd.Timestamp,
     reference_date_column: str = "Faturamento",
 ):
-    """Apply operational rules to a loaded DataFrame and return pending rows and source."""
-    df = raw.copy()
+    """Apply operational rules and preserve the existing ``(pending, raw)`` contract."""
+    pending, source, _ = process_dataframe_with_relations(
+        raw, reference_date, reference_date_column
+    )
+    return pending, source
+
+
+def process_dataframe_with_relations(
+    raw: pd.DataFrame,
+    reference_date: date | pd.Timestamp,
+    reference_date_column: str = "Faturamento",
+    searchable_order_mask: list[bool] | None = None,
+):
+    """Process once and return pending rows plus searchable pending order links.
+
+    ``searchable_order_mask`` is positional and is used by adapters that know
+    which source identifiers can be trusted for exact search. The operational
+    rules and the legacy public return values remain unchanged.
+    """
+    if searchable_order_mask is not None and len(searchable_order_mask) != len(raw):
+        raise ValueError("A máscara de pesquisa não corresponde às linhas de origem.")
+    order_is_searchable = (
+        list(searchable_order_mask)
+        if searchable_order_mask is not None
+        else [True] * len(raw)
+    )
+    # A unique positional index keeps the adapter's per-row safety mask aligned
+    # even if a caller supplied a DataFrame with duplicate index labels.
+    df = raw.copy().reset_index(drop=True)
     df["Romaneio"] = df["Romaneio"].map(clean_text)
     df = df[df["Romaneio"].ne("")]
     df = df[~df["Romaneio"].str.lower().isin(["nan", "total geral", "total"])]
@@ -67,7 +131,7 @@ def process_dataframe(
                 "Status": pd.Series(dtype="object"),
             }
         )
-        return pending, raw
+        return pending, raw, _empty_identifier_links()
     df["Expedido_bool"] = df["Expedido"].map(truthy_status)
 
     # A romaneio is pending if all rows associated with it have no expedição marker.
@@ -83,11 +147,33 @@ def process_dataframe(
 
     pending = grouped[~grouped["Expedido"]].copy()
     pending["Dias"] = (pd.Timestamp(reference_date) - pending["Liberacao"].dt.normalize()).dt.days
-    pending["Status"] = pending["Dias"].apply(
-        lambda days: "CRÍTICO" if days > 2 else ("ATENÇÃO" if days == 2 else "NORMAL")
-    )
+    pending["Status"] = pending["Dias"].map(classify_days)
     pending["Liberacao"] = pending["Liberacao"].dt.strftime("%d/%m/%Y %H:%M")
-    return pending, raw
+    pending_romaneios = set(pending["Romaneio"].astype(str))
+    relation_rows = df[df["Romaneio"].astype(str).isin(pending_romaneios)]
+    relations = relation_rows[["Romaneio", "Pedido"]].copy()
+    relations["Romaneio"] = relations["Romaneio"].map(clean_text)
+    relations["Pedido"] = relations["Pedido"].map(clean_text)
+    relations["PedidoPesquisavel"] = [
+        order_is_searchable[position] for position in relation_rows.index
+    ]
+    relations = relations[relations["Pedido"].ne("")]
+    relations = (
+        relations.groupby(["Romaneio", "Pedido"], as_index=False, sort=False)
+        .agg(PedidoPesquisavel=("PedidoPesquisavel", "any"))
+        .reset_index(drop=True)
+    )
+    return pending, raw, relations
+
+
+def _empty_identifier_links() -> pd.DataFrame:
+    return pd.DataFrame(
+        {
+            "Romaneio": pd.Series(dtype="object"),
+            "Pedido": pd.Series(dtype="object"),
+            "PedidoPesquisavel": pd.Series(dtype="bool"),
+        }
+    )
 
 
 def summarize_by_carrier(pending: pd.DataFrame) -> pd.DataFrame:
