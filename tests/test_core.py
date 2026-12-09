@@ -281,6 +281,18 @@ class ThresholdTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             apply_thresholds(pd.DataFrame({"Dias": [1]}), attention_from=5, critical_from=5)
 
+    def test_apply_thresholds_rejects_negative_attention_from(self):
+        from core import apply_thresholds
+        with self.assertRaises(ValueError) as cm:
+            apply_thresholds(pd.DataFrame({"Dias": [1]}), attention_from=-1, critical_from=5)
+        self.assertEqual(str(cm.exception), "O prazo de ATENÇÃO não pode ser negativo.")
+
+    def test_apply_thresholds_accepts_zero_attention_from(self):
+        from core import apply_thresholds
+        pending = pd.DataFrame({"Dias": [0, 1, 2], "Status": ["NORMAL", "NORMAL", "NORMAL"]})
+        result = apply_thresholds(pending, attention_from=0, critical_from=2)
+        self.assertEqual(result["Status"].tolist(), ["ATENÇÃO", "ATENÇÃO", "CRÍTICO"])
+
 
 if __name__ == "__main__":
     unittest.main()

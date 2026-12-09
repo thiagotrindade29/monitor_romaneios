@@ -27,6 +27,8 @@ def apply_thresholds(
     pending: pd.DataFrame, attention_from: int, critical_from: int
 ) -> pd.DataFrame:
     """Return a copy of ``pending`` reclassified with the given day thresholds."""
+    if attention_from < 0:
+        raise ValueError("O prazo de ATENÇÃO não pode ser negativo.")
     if critical_from <= attention_from:
         raise ValueError("O prazo de CRÍTICO deve ser maior que o de ATENÇÃO.")
     result = pending.copy()
