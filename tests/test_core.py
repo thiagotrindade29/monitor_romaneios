@@ -285,6 +285,63 @@ class CoreTests(unittest.TestCase):
                 ["R1"],
             )
 
+    def test_truthy_status_treats_na_and_pendente_as_not_expedited(self):
+        """N/A, na, and pendente (case-insensitive) should be treated as not expedited."""
+        self.assertFalse(truthy_status("N/A"))
+        self.assertFalse(truthy_status("n/a"))
+        self.assertFalse(truthy_status("Na"))
+        self.assertFalse(truthy_status("NA"))
+        self.assertFalse(truthy_status("na"))
+        self.assertFalse(truthy_status("Pendente"))
+        self.assertFalse(truthy_status("pendente"))
+        self.assertFalse(truthy_status("PENDENTE"))
+        # Existing values should still work
+        self.assertFalse(truthy_status("não"))
+        self.assertFalse(truthy_status("nao"))
+        self.assertFalse(truthy_status("-"))
+        self.assertFalse(truthy_status("0"))
+        self.assertFalse(truthy_status("false"))
+        # Positive cases remain true
+        self.assertTrue(truthy_status("sim"))
+        self.assertTrue(truthy_status("OK"))
+        self.assertTrue(truthy_status("EXPEDIDO"))
+        self.assertTrue(truthy_status("1"))
+
+    def test_romaneio_with_expedido_pendente_remains_pending(self):
+        """A romaneio with Expedido='pendente' should remain in the pending list."""
+        raw = pd.DataFrame(
+            [
+                ["R-PENDENTE", "Cliente A", "Transp 1", "2025-01-07", "pendente", 10, 100, "P1"],
+                ["R-OK", "Cliente B", "Transp 2", "2025-01-08", "OK", 5, 50, "P2"],
+            ],
+            columns=[
+                "Romaneio", "Cliente", "Transportadora", "Faturamento", "Expedido",
+                "Qtde [KG]", "Valor [R$]", "Pedido",
+            ],
+        )
+
+        pending, _ = process_dataframe(raw, date(2025, 1, 10))
+
+        self.assertEqual(set(pending["Romaneio"]), {"R-PENDENTE"})
+        self.assertEqual(pending["Romaneio"].tolist(), ["R-PENDENTE"])
+
+    def test_romaneio_with_expedido_na_remains_pending(self):
+        """A romaneio with Expedido='N/A' should remain in the pending list."""
+        raw = pd.DataFrame(
+            [
+                ["R-NA", "Cliente A", "Transp 1", "2025-01-07", "N/A", 10, 100, "P1"],
+                ["R-OK", "Cliente B", "Transp 2", "2025-01-08", "OK", 5, 50, "P2"],
+            ],
+            columns=[
+                "Romaneio", "Cliente", "Transportadora", "Faturamento", "Expedido",
+                "Qtde [KG]", "Valor [R$]", "Pedido",
+            ],
+        )
+
+        pending, _ = process_dataframe(raw, date(2025, 1, 10))
+
+        self.assertEqual(set(pending["Romaneio"]), {"R-NA"})
+        self.assertEqual(pending["Romaneio"].tolist(), ["R-NA"])
 
 
 class ThresholdTests(unittest.TestCase):

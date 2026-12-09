@@ -48,7 +48,9 @@ def clean_text(value):
 def truthy_status(value):
     """Apply the existing convention for whether an Expedido cell is filled."""
     text = clean_text(value).lower()
-    return text not in ("", "nan", "none", "null", "-", "0", "não", "nao", "false")
+    return text not in (
+        "", "nan", "none", "null", "-", "0", "não", "nao", "false", "n/a", "na", "pendente",
+    )
 
 
 def parse_date(value):
