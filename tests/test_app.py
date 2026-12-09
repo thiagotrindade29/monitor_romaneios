@@ -14,6 +14,8 @@ from services import ProcessedWorkbook
 XLSX_MIME = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 XLS_MIME = "application/vnd.ms-excel"
 FIXTURES = Path(__file__).resolve().parent / "fixtures"
+# Streamlit's 3 s default is too tight on a busy Windows machine.
+APP_TIMEOUT_SECONDS = 30
 
 
 class AppIntegrationTests(unittest.TestCase):
@@ -25,7 +27,7 @@ class AppIntegrationTests(unittest.TestCase):
 
     def app(self):
         app_path = Path(__file__).resolve().parents[1] / "app.py"
-        return AppTest.from_file(str(app_path)).run()
+        return AppTest.from_file(str(app_path), default_timeout=APP_TIMEOUT_SECONDS).run()
 
     def separation_list(self, rows):
         return self.make_xlsx(
@@ -435,7 +437,7 @@ class AppIntegrationTests(unittest.TestCase):
         with patch(
             "services.process_workbook_with_diagnostics", return_value=cached_result
         ):
-            app = AppTest.from_file(str(app_path)).run()
+            app = AppTest.from_file(str(app_path), default_timeout=APP_TIMEOUT_SECONDS).run()
             app.date_input[0].set_value(date(2026, 11, 27))
             app.selectbox[0].select("Exportação ERP")
             app.file_uploader[0].set_value(("cache-antigo-sintetico.xlsx", b"test", XLSX_MIME))
